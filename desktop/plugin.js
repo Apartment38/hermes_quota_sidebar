@@ -814,11 +814,12 @@ function QuotaChip({ ctx }) {
 
   return jsx(Tip, {
     label: providerTooltip(provider),
-    children: jsxs(Button, {
-      variant: 'ghost',
-      size: 'micro',
+    children: jsxs('button', {
+      type: 'button',
       'aria-label': `Quota for ${provider.name}: ${figure || 'no reading'}. Open the Quota sidebar.`,
       onClick: open,
+      className:
+        'inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] tabular-nums transition-colors text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground',
       children: [
         jsx(icons.Activity, { size: 12, 'aria-hidden': true }),
         jsx('span', { children: label })
