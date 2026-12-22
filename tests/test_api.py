@@ -16,7 +16,7 @@ def _ok(pid="venice", value=3.0):
 def test_monitor_refreshes_once_and_persists(tmp_path):
     calls = []
 
-    def reader(secrets, config):
+    def reader(secrets, config, options=None):
         calls.append(1)
         return [_ok()]
 
@@ -49,7 +49,7 @@ def test_monitor_refreshes_once_and_persists(tmp_path):
 def test_monitor_keeps_last_good_reading_on_error(tmp_path):
     state = {"fail": False}
 
-    def reader(secrets, config):
+    def reader(secrets, config, options=None):
         if state["fail"]:
             return [up._error_provider("venice", "Venice AI", "API credits", source="test", error="HTTP 503")]
         return [_ok()]
@@ -71,7 +71,7 @@ def test_monitor_keeps_last_good_reading_on_error(tmp_path):
 def test_monitor_force_respects_cooldown(tmp_path):
     calls = []
 
-    def reader(secrets, config):
+    def reader(secrets, config, options=None):
         calls.append(1)
         return [_ok()]
 
@@ -91,7 +91,7 @@ def test_monitor_force_respects_cooldown(tmp_path):
 def test_monitor_loads_disk_cache_without_reading_providers(tmp_path):
     calls = []
 
-    def reader(secrets, config):
+    def reader(secrets, config, options=None):
         calls.append(1)
         return [_ok()]
 
@@ -106,7 +106,7 @@ def test_monitor_loads_disk_cache_without_reading_providers(tmp_path):
 
 
 def test_monitor_stale_flag_after_two_intervals(tmp_path):
-    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=lambda s, c: [_ok()], clock=lambda: 1000.0)
+    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=lambda s, c, options=None: [_ok()], clock=lambda: 1000.0)
     monitor.get({}, {}, wait=5.0, interval=60)
     snapshot = up.decorate(monitor._snapshot, now=1130.0, refreshing=False, refresh_interval=60)
     assert snapshot["stale"] is True
@@ -123,7 +123,7 @@ def test_decorate_empty_snapshot():
 
 
 def test_build_snapshot_has_no_credentials(tmp_path):
-    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=lambda s, c: [_ok()], clock=lambda: 1000.0)
+    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=lambda s, c, options=None: [_ok()], clock=lambda: 1000.0)
     snapshot = monitor.get({}, {}, wait=5.0)
     text = json.dumps(snapshot)
     for needle in ("api_key", "token", "secret", "Authorization", "Cookie"):
@@ -158,7 +158,7 @@ def test_plugin_api_helpers():
     assert health["version"] == core.VERSION
 
 def test_monitor_applies_provider_order(tmp_path):
-    def reader(secrets, config):
+    def reader(secrets, config, options=None):
         return [
             up._provider("a", "A", "", source="test"),
             up._provider("b", "B", "", source="test"),
@@ -173,7 +173,7 @@ def test_monitor_applies_provider_order(tmp_path):
 def test_monitor_annotates_venice_renewal_between_readings(tmp_path):
     state = {"usd": 5.0}
 
-    def reader(secrets, config):
+    def reader(secrets, config, options=None):
         provider = up._provider("venice", "Venice AI", "API credits", source="test")
         provider["balances"] = [{"label": "USD balance", "value": state["usd"], "unit": "USD"}]
         return [provider]
@@ -211,7 +211,7 @@ def test_plugin_api_order_helper():
 def test_plugin_api_snapshot_applies_order_and_hidden(monkeypatch, tmp_path):
     module = _load_api_module()
 
-    def reader(secrets, config):
+    def reader(secrets, config, options=None):
         return [
             up._provider("a", "A", "", source="test"),
             up._provider("b", "B", "", source="test"),
@@ -318,3 +318,24 @@ def test_connect_status_reports_errors(monkeypatch):
     assert result["status"] == "error"
     assert "expired" in result["error"]
     assert module.opendesign_connect_status(device_id="dev2")["status"] == "unknown"
+
+def test_plugin_api_options_helper():
+    module = _load_api_module()
+    assert module._options({"venice_rollover_day": 15, "opendesign_rollover_day": "3"}) == {
+        "venice_rollover_day": 15,
+        "opendesign_rollover_day": 3,
+    }
+    assert module._options({"venice_rollover_day": 99})["venice_rollover_day"] == 0
+    assert module._options({}) == {"venice_rollover_day": 0, "opendesign_rollover_day": 0}
+
+
+def test_monitor_forwards_options_to_reader(tmp_path):
+    seen = {}
+
+    def reader(secrets, config, options=None):
+        seen["options"] = options
+        return [up._provider("venice", "Venice AI", "API credits", source="test")]
+
+    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=reader, clock=lambda: 1000.0)
+    monitor.get({}, {}, wait=5.0, options={"venice_rollover_day": 15})
+    assert seen["options"] == {"venice_rollover_day": 15}

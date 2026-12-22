@@ -15,10 +15,10 @@ percentage window) and is never combined with another provider.
 
 | Card | Read path | What you get |
 |---|---|---|
-| **ChatGPT · Codex** | Hermes `agent.account_usage.fetch_account_usage("openai-codex", read_only=True)` | Plan, session + weekly windows, reset times, credits balance, **banked reset credits** (manual resets) |
+| **ChatGPT · Codex** | Hermes `agent.account_usage.fetch_account_usage("openai-codex", read_only=True)` | Plan, 5-hour + weekly windows, reset times, credits balance, **banked reset credits** (manual resets) |
 | **Google One AI** (Antigravity) | Local `agy usage --json` (official CLI subcommand) | 5-hour and weekly remaining % per model group, reset times |
-| **Venice AI** | `GET https://api.venice.ai/api/v1/api_keys/rate_limits` with `VENICE_API_KEY` | USD / DIEM balances, tier, DIEM epoch reset, key expiry, **renewal events** (balance increases and epoch rollovers between refreshes) |
-| **OpenDesign** | Control key (from the **Connect OpenDesign** button or pasted) → `/billing/preflight` + `/wallet/balance`; console cookie → `/billing/coding-plan-usage` + `/wallet/balance` | 5-hour and weekly Coding Plan windows, reset times, plan tier, wallet balance, Reset Cards (when returned) |
+| **Venice AI** | `GET https://api.venice.ai/api/v1/api_keys/rate_limits` with `VENICE_API_KEY` | USD / DIEM balances, tier, DIEM epoch reset, key expiry, **monthly renewal** (from `venice_rollover_day`), **renewal events** (balance increases, epoch and monthly rollovers between refreshes) |
+| **OpenDesign** | Control key (from the **Connect OpenDesign** button or pasted) → `/billing/preflight` + `/wallet/balance`; console cookie → `/billing/coding-plan-usage` + `/wallet/balance` | 5-hour and weekly Coding Plan windows, reset times, plan tier, wallet balance, **monthly renewal** (from `opendesign_rollover_day`), Reset Cards (when returned) |
 | **OpenRouter** | Hermes `fetch_account_usage("openrouter")` | Key spend limit window, credits balance, usage summary, reset cadence |
 | **OpenCode Go** | Hermes `fetch_account_usage("opencode-go")` | Rolling 5-hour, weekly and monthly windows with reset times |
 | **OpenCode Zen** | OpenCode Console API with a console cookie | Zen balance, 30-day spend, billing mode; notes that free models have per-model limits and no account quota |
@@ -33,7 +33,7 @@ its credential is missing, its card says what to set instead of guessing.
 - **Usage bars** are full at 100% left and shrink as quota is used.
 - **Collapse** a provider with the chevron in its header (state is remembered
   per provider in the app's plugin storage). A collapsed card still shows its
-  plan and a one-line summary (`Session 11% · Weekly 75%`, or the balance).
+  plan and a one-line summary (`5-hour 11% · Weekly 75%`, or the balance).
 - **Reorder** with the pencil button in the pane header: each card gets ↑ / ↓
   buttons and the order is saved to the plugin's `provider_order` setting.
 - **Refresh** re-reads every provider in the background (short cooldown).
@@ -89,6 +89,8 @@ Review). If it is not visible: ⌘K → **Reload desktop plugins**, or
 | `opencode_go_api_key` | secret (`OPENCODE_GO_API_KEY`) | Reuses Hermes' existing OpenCode Go key |
 | `opencode_zen_api_key` | secret (`OPENCODE_ZEN_API_KEY`) | Presence shows the OpenCode Zen card |
 | `refresh_seconds` | int, default `300` (60–3600) | Background refresh interval |
+| `venice_rollover_day` | int, default `0` (off) | Day of the month (1–31, UTC) the Venice subscription credits renew |
+| `opendesign_rollover_day` | int, default `0` (off) | Day of the month (1–31, UTC) the OpenDesign credit balance renews |
 | `provider_order` | list, default `[]` | Provider ids in display order (also written by the pane's reorder buttons) |
 | `hidden_providers` | list, default `[]` | Provider ids to leave out (`venice`, `nous`, …) |
 
@@ -115,6 +117,12 @@ in the background when stale; `op=refresh` asks for a fresh read; optional
   `USD balance renewed +$X` / `DIEM renewed` event when a balance goes up, and
   a `DIEM epoch rolled over` event when the daily epoch boundary moves. The
   last three events stay on the Venice card with relative times.
+- **Monthly rollovers.** Neither Venice nor OpenDesign exposes the monthly
+  subscription/credit renewal date to the credentials the plugin can read, so
+  the card shows a `Monthly renewal` row when you set the day in
+  `venice_rollover_day` / `opendesign_rollover_day` (1–31, UTC; days past the
+  end of a month clamp to its last day). When that day passes, the next
+  reading records a `Monthly rollover` event.
 - **Manual resets.** Banked Codex reset credits (and OpenDesign Reset Cards
   when the API returns them) show as a count with the exact way to redeem.
   The plugin never redeems them for you.
@@ -152,11 +160,15 @@ in the background when stale; `op=refresh` asks for a fresh read; optional
 - **Google One AI / Antigravity** needs the `agy` CLI on `PATH`, signed in
   (`agy login`). There is no web usage page for this subscription; the card
   links to the Google One AI plan page.
+- **Venice AI** reports the DIEM epoch reset and key expiry itself; the monthly
+  subscription renewal date is not exposed by the key endpoint, so set
+  `venice_rollover_day` if you want it tracked.
 - **OpenDesign** accepts the control key (preferred, from Connect) or a
   console cookie. The inference key (`sk-amr-…`) is deliberately rejected by
-  OpenDesign's billing endpoints and is not used here. Endpoints are the ones
-  OpenDesign's own clients use and may change; a changed shape produces
-  `unavailable` rather than a fabricated number.
+  OpenDesign's billing endpoints and is not used here. Its monthly credit
+  renewal date is not exposed either — set `opendesign_rollover_day` to track
+  it. Endpoints are the ones OpenDesign's own clients use and may change; a
+  changed shape produces `unavailable` rather than a fabricated number.
 - **OpenCode Go** needs `OPENCODE_GO_API_KEY`. **OpenCode Zen** balance needs a
   console cookie; **OpenCode Free** has no account quota to display and is
   noted on the Zen card.

@@ -366,6 +366,8 @@ def test_codex_reader_uses_snapshot_and_scrubs_raw(monkeypatch):
     assert calls["kwargs"].get("read_only") is True
     assert provider["status"] == "ok"
     assert provider["plan"] == "Plus"
+    assert provider["windows"][0]["label"] == "5-hour"
+    assert provider["windows"][1]["label"] == "Weekly"
     assert provider["windows"][0]["used_percent"] == 89.0
     assert provider["manual_resets"][0] == {
         "label": "reset banked",
@@ -576,3 +578,69 @@ def test_od_control_key_reads_nested_metadata():
     assert up._od_control_key({"user": {"metadata": {"control": "vela_ctrl_x"}}}) == "vela_ctrl_x"
     assert up._od_control_key({"user": {"controlKey": "vela_ctrl_y"}}) == "vela_ctrl_y"
     assert up._od_control_key({"runtimeKey": "sk-amr-x"}) is None
+
+def test_next_monthly_rollover_picks_the_next_occurrence():
+    from datetime import UTC, datetime
+
+    assert up.next_monthly_rollover(15, datetime(2026, 12, 22, 12, 0, tzinfo=UTC)) == datetime(2027, 1, 15, tzinfo=UTC)
+    assert up.next_monthly_rollover(25, datetime(2026, 12, 22, 12, 0, tzinfo=UTC)) == datetime(2026, 12, 25, tzinfo=UTC)
+    assert up.next_monthly_rollover(22, datetime(2026, 12, 22, 0, 0, 1, tzinfo=UTC)) == datetime(2027, 1, 22, tzinfo=UTC)
+    assert up.next_monthly_rollover(31, datetime(2027, 2, 1, tzinfo=UTC)) == datetime(2027, 2, 28, tzinfo=UTC)
+    assert up.next_monthly_rollover(31, datetime(2028, 2, 1, tzinfo=UTC)) == datetime(2028, 2, 29, tzinfo=UTC)
+    assert up.next_monthly_rollover(0, datetime(2026, 12, 22, tzinfo=UTC)) is None
+    assert up.next_monthly_rollover(32, datetime(2026, 12, 22, tzinfo=UTC)) is None
+
+
+def test_venice_rollover_day_adds_monthly_renewal(monkeypatch):
+    body = json.dumps({
+        "data": {
+            "accessPermitted": True,
+            "apiTier": {"id": "pro"},
+            "balances": {"USD": 5.0},
+            "nextEpochBegins": "2026-12-23T00:00:00Z",
+        }
+    }).encode()
+    monkeypatch.setattr(up, "safe_get", lambda url, **kw: (200, body))
+    provider = up._read_venice({"VENICE_API_KEY": "k"}, {}, {"venice_rollover_day": 15})
+    monthly = [r for r in provider["resets"] if r["label"] == "Monthly renewal"]
+    assert len(monthly) == 1
+    assert monthly[0]["reset_at"].endswith("T00:00:00Z")
+    assert monthly[0]["detail"] == "day 15 of each month"
+    assert monthly[0]["verb"] == "renews"
+    assert monthly[0]["manual"] is True
+    assert [r["label"] for r in provider["resets"]] == ["DIEM epoch", "Monthly renewal"]
+
+    plain = up._read_venice({"VENICE_API_KEY": "k"}, {}, {"venice_rollover_day": 0})
+    assert [r["label"] for r in plain["resets"]] == ["DIEM epoch"]
+
+
+def test_opendesign_rollover_day_adds_monthly_renewal(monkeypatch):
+    responses = {
+        "/api/v1/workspaces": {"items": [{"workspaceId": "ws_1", "isDefault": True}]},
+        "/api/v1/workspaces/ws_1/billing/preflight": {
+            "codingPlan": {"eligible": True, "tier": "plus", "windows": [
+                {"durationSeconds": 604800, "usedCredits": 1, "limitCredits": 10, "resetsAt": "2026-12-25T20:00:00Z"}
+            ]},
+            "balanceUsd": 7.0,
+        },
+        "/api/v1/workspaces/ws_1/wallet/balance": {"balanceUsd": 7.0},
+    }
+    monkeypatch.setattr(up, "safe_get", lambda url, **kw: (200, json.dumps(responses[url.replace(up.OPENDESIGN_API, "")]).encode()))
+    provider = up._read_opendesign({"QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY": "k"}, {}, {"opendesign_rollover_day": 3})
+    monthly = [r for r in provider["resets"] if r["label"] == "Monthly renewal"]
+    assert len(monthly) == 1
+    assert monthly[0]["detail"] == "day 3 of each month"
+    assert provider["plan"] == "Plus"
+
+
+def test_annotate_renewals_records_monthly_rollover():
+    def monthly(reset_at):
+        provider = up._provider("venice", "Venice AI", "API credits", source="test")
+        provider["resets"] = [{"label": "Monthly renewal", "reset_at": reset_at}]
+        return provider
+
+    now = 1797972000.0  # 2026-12-22
+    previous = [monthly("2026-12-15T00:00:00Z")]
+    fresh = [monthly("2027-01-15T00:00:00Z")]
+    up.annotate_renewals(fresh, previous, now=now)
+    assert fresh[0]["events"][0]["label"] == "Monthly rollover"

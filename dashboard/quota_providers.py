@@ -17,6 +17,7 @@ call spends credits, redeems a reset or changes a plan.
 
 from __future__ import annotations
 
+import calendar
 import ipaddress
 import json
 import os
@@ -34,7 +35,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 REFRESH_INTERVAL_S = 300
 MIN_REFRESH_INTERVAL_S = 60
@@ -224,6 +225,41 @@ def _parse_iso(text: object) -> float | None:
         return None
 
 
+def next_monthly_rollover(day: int, now: datetime) -> datetime | None:
+    """Next 00:00 UTC on *day* of the month (clamped to the month's last day)."""
+    if not isinstance(day, int) or not 1 <= day <= 31:
+        return None
+    moment = now if now.tzinfo else now.replace(tzinfo=UTC)
+
+    def at(year: int, month: int) -> datetime:
+        last = calendar.monthrange(year, month)[1]
+        return datetime(year, month, min(day, last), 0, 0, tzinfo=UTC)
+
+    candidate = at(moment.year, moment.month)
+    if candidate <= moment:
+        year, month = (moment.year + 1, 1) if moment.month == 12 else (moment.year, moment.month + 1)
+        candidate = at(year, month)
+    return candidate
+
+
+def _rollover_reset(options: Mapping | None, key: str) -> dict | None:
+    """A user-declared monthly renewal day, shown as a reset row."""
+    day = _int((options or {}).get(key))
+    if day is None or not 1 <= day <= 31:
+        return None
+    nxt = next_monthly_rollover(day, datetime.now(UTC))
+    if nxt is None:
+        return None
+    return {
+        "label": "Monthly renewal",
+        "reset_at": _iso(nxt),
+        "detail": f"day {day} of each month",
+        "verb": "renews",
+        "past": "renewed",
+        "manual": True,
+    }
+
+
 def _num(value: object) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -380,7 +416,7 @@ def _config_mentions(config: Mapping | None, needles: tuple[str, ...]) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def _read_codex(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _read_codex(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     errs: list[BaseException] = []
     try:
         from agent.account_usage import fetch_account_usage
@@ -404,8 +440,10 @@ def _read_codex(secrets: Mapping[str, str], config: Mapping | None) -> dict | No
     provider = _provider("openai-codex", "ChatGPT · Codex", "Codex subscription", source="Hermes account usage")
     provider["plan"] = snap.plan
     for window in snap.windows:
+        # Hermes calls the rolling window "Session"; the Codex UI calls it the 5-hour limit.
+        label = "5-hour" if str(window.label).strip().lower() == "session" else window.label
         provider["windows"].append(_window(
-            window.label, window.used_percent, window.reset_at, window.detail,
+            label, window.used_percent, window.reset_at, window.detail,
             scope=getattr(window, "scope", "account") or "account",
         ))
     for line in snap.details:
@@ -435,7 +473,7 @@ def _read_codex(secrets: Mapping[str, str], config: Mapping | None) -> dict | No
     return provider
 
 
-def _read_openrouter(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _read_openrouter(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     errs: list[BaseException] = []
     try:
         from agent.account_usage import fetch_account_usage
@@ -480,7 +518,7 @@ def _read_openrouter(secrets: Mapping[str, str], config: Mapping | None) -> dict
     return provider
 
 
-def _read_venice(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _read_venice(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     key = (secrets.get("VENICE_API_KEY") or "").strip()
     if not key:
         return None
@@ -527,6 +565,9 @@ def _read_venice(secrets: Mapping[str, str], config: Mapping | None) -> dict | N
     next_epoch = _iso(data.get("nextEpochBegins"))
     if next_epoch:
         provider["resets"].append({"label": "DIEM epoch", "reset_at": next_epoch, "detail": "daily"})
+    rollover = _rollover_reset(options, "venice_rollover_day")
+    if rollover:
+        provider["resets"].append(rollover)
     expires = _iso(data.get("keyExpiration"))
     if expires:
         provider["notes"].append(f"API key expires {expires}")
@@ -612,7 +653,7 @@ def run_agy_usage(exe: str, *, timeout: float = 20.0) -> dict:
     return payload
 
 
-def _read_antigravity(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _read_antigravity(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     exe = shutil.which("agy")
     if not exe:
         return None
@@ -731,7 +772,7 @@ def _od_windows(payload: dict) -> tuple[list[dict], str | None, bool | None]:
     return windows_out, (str(tier).title() if tier else None), (eligible if isinstance(eligible, bool) else None)
 
 
-def _read_opendesign(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _read_opendesign(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     control_key = (secrets.get("QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY") or "").strip()
     cookie = (secrets.get("QUOTA_SIDEBAR_OPENDESIGN_COOKIE") or "").strip()
     configured = _config_mentions(config, ("open-design", "open_design")) or bool(control_key or cookie)
@@ -836,6 +877,9 @@ def _read_opendesign(secrets: Mapping[str, str], config: Mapping | None) -> dict
         provider["hint"] = "Paste a fresh OpenDesign control key or console cookie in Settings → Plugins → Hermes Quota Sidebar."
     elif errors:
         provider["notes"].append("Partial read: " + "; ".join(errors[:2]))
+    rollover = _rollover_reset(options, "opendesign_rollover_day")
+    if rollover:
+        provider["resets"].append(rollover)
     provider["links"].append({"label": "Open cloud dashboard", "url": LINK_OPENDESIGN})
     return provider
 
@@ -954,7 +998,7 @@ def opendesign_device_poll(device_id: str, device_secret: str) -> tuple[str, str
     return "error", f"OpenDesign sign-in answered HTTP {status}"
 
 
-def _read_opencode_go(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _read_opencode_go(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     errs: list[BaseException] = []
     try:
         from agent.account_usage import fetch_account_usage
@@ -1015,7 +1059,7 @@ def _pick_org(body: object) -> str | None:
     return None
 
 
-def _read_opencode_zen(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _read_opencode_zen(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     cookie = (secrets.get("QUOTA_SIDEBAR_OPENCODE_COOKIE") or "").strip()
     configured = bool(
         cookie
@@ -1105,7 +1149,7 @@ def _read_opencode_zen(secrets: Mapping[str, str], config: Mapping | None) -> di
     return provider
 
 
-def _read_nous(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _read_nous(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     try:
         from agent.account_usage import build_credits_view
 
@@ -1176,15 +1220,15 @@ _READER_NAMES = {
 }
 
 
-def _safe_read(pid: str, reader, secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
+def _safe_read(pid: str, reader, secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     try:
-        return reader(secrets, config)
+        return reader(secrets, config, options)
     except Exception as exc:  # a reader bug must not hide the other providers
         name, subtitle = _READER_NAMES.get(pid, (pid, ""))
         return _error_provider(pid, name, subtitle, source="quota-sidebar", error=_describe_error(exc))
 
 
-def read_all(secrets: Mapping[str, str], config: Mapping | None) -> list[dict]:
+def read_all(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> list[dict]:
     """Run every reader in parallel and return the configured providers in display order."""
     import contextvars
 
@@ -1193,7 +1237,7 @@ def read_all(secrets: Mapping[str, str], config: Mapping | None) -> list[dict]:
         futures = {}
         for pid, reader in READERS:
             ctx = contextvars.copy_context()
-            futures[pid] = pool.submit(ctx.run, _safe_read, pid, reader, secrets, config)
+            futures[pid] = pool.submit(ctx.run, _safe_read, pid, reader, secrets, config, options)
         for pid, _reader in READERS:
             try:
                 out = futures[pid].result(timeout=45)
@@ -1239,6 +1283,13 @@ def _epoch_reset(provider: dict) -> str | None:
     return None
 
 
+def _monthly_reset(provider: dict) -> float | None:
+    for reset in provider.get("resets") or []:
+        if isinstance(reset, dict) and reset.get("label") == "Monthly renewal":
+            return _parse_iso(reset.get("reset_at"))
+    return None
+
+
 def annotate_renewals(new: list[dict], previous: list[dict] | None, *, now: float) -> list[dict]:
     """Record balance increases and epoch rollovers between two readings.
 
@@ -1270,6 +1321,9 @@ def annotate_renewals(new: list[dict], previous: list[dict] | None, *, now: floa
         old_epoch, new_epoch = _epoch_reset(prev), _epoch_reset(provider)
         if old_epoch and new_epoch and new_epoch != old_epoch:
             fresh.append({"label": "DIEM epoch rolled over", "detail": None, "at": at})
+        old_month, new_month = _monthly_reset(prev), _monthly_reset(provider)
+        if old_month is not None and new_month is not None and new_month != old_month and old_month <= now:
+            fresh.append({"label": "Monthly rollover", "detail": None, "at": at})
         if fresh:
             provider["events"] = (fresh + kept)[:3]
         elif kept:
@@ -1384,12 +1438,13 @@ class UsageMonitor:
         interval: int,
         ctx=None,
         order: list[str] | None = None,
+        options: Mapping | None = None,
     ) -> None:
         try:
             if ctx is not None:
-                providers = ctx.run(self._reader, secrets, config)
+                providers = ctx.run(self._reader, secrets, config, options)
             else:
-                providers = self._reader(secrets, config)
+                providers = self._reader(secrets, config, options)
             if not isinstance(providers, list):
                 providers = []
             now = self._clock()
@@ -1417,6 +1472,7 @@ class UsageMonitor:
         interval: int = REFRESH_INTERVAL_S,
         ctx=None,
         order: list[str] | None = None,
+        options: Mapping | None = None,
     ) -> dict:
         interval = max(MIN_REFRESH_INTERVAL_S, int(interval or REFRESH_INTERVAL_S))
         now = self._clock()
@@ -1443,7 +1499,7 @@ class UsageMonitor:
             thread = threading.Thread(
                 target=self.refresh,
                 args=(secrets, config),
-                kwargs={"interval": interval, "ctx": ctx, "order": order},
+                kwargs={"interval": interval, "ctx": ctx, "order": order, "options": options},
                 name="quota-sidebar-refresh",
                 daemon=True,
             )

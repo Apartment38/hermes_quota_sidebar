@@ -16,7 +16,7 @@ from pathlib import Path
 
 TOOLSET = "quota-sidebar"
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 SCHEMA = {
     "name": "quota_sidebar",
@@ -119,6 +119,13 @@ def _handler(args: dict | None = None, **_kwargs) -> str:
             interval = 300
         order = settings.get("provider_order")
         order = [str(item).strip() for item in order if str(item).strip()] if isinstance(order, list) else []
+        options = {}
+        for key in ("venice_rollover_day", "opendesign_rollover_day"):
+            try:
+                day = int(settings.get(key) or 0)
+            except (TypeError, ValueError):
+                day = 0
+            options[key] = day if 1 <= day <= 31 else 0
         snapshot = _monitor(core).get(
             _secrets(core),
             config if isinstance(config, dict) else {},
@@ -127,6 +134,7 @@ def _handler(args: dict | None = None, **_kwargs) -> str:
             interval=interval,
             ctx=contextvars.copy_context(),
             order=order,
+            options=options,
         )
         hidden = settings.get("hidden_providers")
         if isinstance(hidden, list):

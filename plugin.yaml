@@ -2,7 +2,7 @@
 manifest_version: 2
 api_version: 1
 name: quota-sidebar
-version: "0.2.0"
+version: "0.3.0"
 description: >-
   Shows remaining AI subscription quota, API credits, reset times and banked
   manual resets for the providers configured in Hermes, as a right-hand sidebar
@@ -73,6 +73,16 @@ config_schema:
     default: 300
     label: Refresh interval (seconds)
     description: "How often the background refresh re-reads providers (60-3600)."
+  venice_rollover_day:
+    type: int
+    default: 0
+    label: Venice monthly rollover day
+    description: "Day of the month (1-31, UTC) the Venice subscription credits renew; 0 turns the monthly renewal row off."
+  opendesign_rollover_day:
+    type: int
+    default: 0
+    label: OpenDesign monthly rollover day
+    description: "Day of the month (1-31, UTC) the OpenDesign credit balance renews; 0 turns the monthly renewal row off."
   provider_order:
     type: list
     default: []

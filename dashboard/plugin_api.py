@@ -87,6 +87,22 @@ def _order(settings: dict) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
+def _rollover_day(value) -> int:
+    try:
+        day = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return day if 1 <= day <= 31 else 0
+
+
+def _options(settings: dict) -> dict:
+    """Reader options derived from settings: user-declared monthly rollover days."""
+    return {
+        "venice_rollover_day": _rollover_day(settings.get("venice_rollover_day")),
+        "opendesign_rollover_day": _rollover_day(settings.get("opendesign_rollover_day")),
+    }
+
+
 def _collect_secrets(core) -> dict[str, str]:
     """Read declared credentials inside the request's secret scope; never log them."""
     try:
@@ -124,6 +140,7 @@ def _snapshot(force: bool, wait: float) -> dict:
         interval=_interval(settings),
         ctx=ctx,
         order=_order(settings),
+        options=_options(settings),
     )
     snapshot = _filtered(snapshot, _hidden(settings))
     order = _order(settings)
