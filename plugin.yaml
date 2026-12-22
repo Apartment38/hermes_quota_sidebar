@@ -2,7 +2,7 @@
 manifest_version: 2
 api_version: 1
 name: quota-sidebar
-version: "0.1.0"
+version: "0.2.0"
 description: >-
   Shows remaining AI subscription quota, API credits, reset times and banked
   manual resets for the providers configured in Hermes, as a right-hand sidebar
@@ -73,6 +73,11 @@ config_schema:
     default: 300
     label: Refresh interval (seconds)
     description: "How often the background refresh re-reads providers (60-3600)."
+  provider_order:
+    type: list
+    default: []
+    label: Provider order
+    description: "Provider ids in the order the sidebar shows them (reorder in the pane or here); unlisted providers follow in the default order."
   hidden_providers:
     type: list
     default: []

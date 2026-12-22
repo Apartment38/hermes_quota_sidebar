@@ -12,17 +12,21 @@ import contextvars
 import importlib.util
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 router = APIRouter()
 
 _PLUGIN_ID = "quota-sidebar"
+_OPENDESIGN_CONTROL_KEY_ENV = "QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY"
 _LOCK = threading.Lock()
 _CORE = None
 _MONITOR = None
+# Pending device sign-ins, keyed by deviceId. The device secret never leaves the gateway.
+_OD_PENDING: dict[str, dict] = {}
 
 
 def _core():
@@ -76,6 +80,13 @@ def _hidden(settings: dict) -> set[str]:
     return {str(item).strip().lower() for item in value if str(item).strip()}
 
 
+def _order(settings: dict) -> list[str]:
+    value = settings.get("provider_order")
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
 def _collect_secrets(core) -> dict[str, str]:
     """Read declared credentials inside the request's secret scope; never log them."""
     try:
@@ -101,6 +112,27 @@ def _filtered(snapshot: dict, hidden: set[str]) -> dict:
     return out
 
 
+def _snapshot(force: bool, wait: float) -> dict:
+    core = _core()
+    config, settings = _settings()
+    ctx = contextvars.copy_context()
+    snapshot = _monitor().get(
+        _collect_secrets(core),
+        config,
+        force=force,
+        wait=wait,
+        interval=_interval(settings),
+        ctx=ctx,
+        order=_order(settings),
+    )
+    snapshot = _filtered(snapshot, _hidden(settings))
+    order = _order(settings)
+    if order:
+        # Apply the current setting even when the cached snapshot predates it.
+        snapshot["providers"] = core.order_providers(snapshot.get("providers", []), order)
+    return snapshot
+
+
 @router.get("/health")
 def health() -> dict[str, Any]:
     core = _core()
@@ -111,17 +143,7 @@ def health() -> dict[str, Any]:
 def usage() -> dict[str, Any]:
     """Return the cached snapshot, refreshing in the background when stale."""
     try:
-        core = _core()
-        config, settings = _settings()
-        ctx = contextvars.copy_context()
-        snapshot = _monitor().get(
-            _collect_secrets(core),
-            config,
-            wait=8.0,
-            interval=_interval(settings),
-            ctx=ctx,
-        )
-        return _filtered(snapshot, _hidden(settings))
+        return _snapshot(force=False, wait=8.0)
     except Exception as exc:  # never leak a credential through a traceback
         raise HTTPException(status_code=502, detail=f"usage snapshot unavailable ({type(exc).__name__})") from None
 
@@ -130,17 +152,104 @@ def usage() -> dict[str, Any]:
 def refresh() -> dict[str, Any]:
     """Force a refresh (coalesced; a short cooldown stops refresh spam)."""
     try:
-        core = _core()
-        config, settings = _settings()
-        ctx = contextvars.copy_context()
-        snapshot = _monitor().get(
-            _collect_secrets(core),
-            config,
-            force=True,
-            wait=0.0,
-            interval=_interval(settings),
-            ctx=ctx,
-        )
-        return _filtered(snapshot, _hidden(settings))
+        return _snapshot(force=True, wait=0.0)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"usage refresh unavailable ({type(exc).__name__})") from None
+
+
+# --------------------------------------------------------------------------- #
+# OpenDesign device sign-in ("Connect OpenDesign")
+# --------------------------------------------------------------------------- #
+
+
+@router.post("/opendesign/connect/start")
+def opendesign_connect_start() -> dict[str, Any]:
+    """Begin the same device-code sign-in the OpenDesign CLI runs.
+
+    The renderer receives only the code and the approval page; the device
+    secret stays here and is used to poll for the control key.
+    """
+    core = _core()
+    try:
+        started = core.opendesign_device_start()
+    except core.FetchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:200]) from None
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OpenDesign sign-in unavailable ({type(exc).__name__})") from None
+
+    device_id = started["device_id"]
+    with _LOCK:
+        # Keep the table small: drop anything already past its expiry.
+        now = time.time()
+        for key in [k for k, v in _OD_PENDING.items() if v.get("expires_ts", 0) < now]:
+            _OD_PENDING.pop(key, None)
+        _OD_PENDING[device_id] = {"secret": started["device_secret"], "expires_ts": started["expires_ts"]}
+    return {
+        "ok": True,
+        "device_id": device_id,
+        "user_code": started["user_code"],
+        "activation_url": started["activation_url"],
+        "interval": started["interval"],
+        "expires_at": started["expires_at"],
+    }
+
+
+def _store_control_key(core, key: str) -> bool:
+    """Persist the control key through Hermes' .env writer and refresh the live secret scope."""
+    try:
+        from hermes_cli.config import require_env_writable, save_env_value
+
+        require_env_writable(_OPENDESIGN_CONTROL_KEY_ENV, "set")
+        save_env_value(_OPENDESIGN_CONTROL_KEY_ENV, key)
+    except Exception:
+        return False
+    try:
+        from hermes_constants import get_hermes_home
+        from agent.secret_scope import refresh_installed_secret_scope
+
+        refresh_installed_secret_scope(Path(get_hermes_home()))
+    except Exception:
+        pass
+    return True
+
+
+@router.get("/opendesign/connect/status")
+def opendesign_connect_status(device_id: str = Query(..., max_length=200)) -> dict[str, Any]:
+    """Poll the device sign-in once. On approval the control key is stored server-side."""
+    core = _core()
+    with _LOCK:
+        pending = _OD_PENDING.get(device_id)
+        if pending is not None and pending.get("expires_ts", 0) < time.time():
+            _OD_PENDING.pop(device_id, None)
+            pending = None
+    if pending is None:
+        return {"ok": True, "status": "unknown"}
+    try:
+        state, detail = core.opendesign_device_poll(device_id, pending["secret"])
+    except core.FetchError as exc:
+        return {"ok": True, "status": "error", "error": str(exc)[:200]}
+    except Exception as exc:
+        return {"ok": True, "status": "error", "error": f"OpenDesign sign-in unavailable ({type(exc).__name__})"}
+    if state == "connected" and detail:
+        stored = _store_control_key(core, detail)
+        with _LOCK:
+            _OD_PENDING.pop(device_id, None)
+        if not stored:
+            return {"ok": True, "status": "error", "error": "Hermes could not store the control key in .env"}
+        try:
+            _snapshot(force=True, wait=0.0)
+        except Exception:
+            pass
+        return {"ok": True, "status": "connected"}
+    if state == "error":
+        with _LOCK:
+            _OD_PENDING.pop(device_id, None)
+        return {"ok": True, "status": "error", "error": detail or "OpenDesign sign-in failed"}
+    return {"ok": True, "status": "pending"}
+
+
+@router.post("/opendesign/connect/cancel")
+def opendesign_connect_cancel(device_id: str = Query("", max_length=200)) -> dict[str, Any]:
+    with _LOCK:
+        _OD_PENDING.pop(device_id, None)
+    return {"ok": True}

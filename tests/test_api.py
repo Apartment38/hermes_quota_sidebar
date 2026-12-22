@@ -156,3 +156,165 @@ def test_plugin_api_helpers():
     health = module.health()
     assert health["ok"] is True
     assert health["version"] == core.VERSION
+
+def test_monitor_applies_provider_order(tmp_path):
+    def reader(secrets, config):
+        return [
+            up._provider("a", "A", "", source="test"),
+            up._provider("b", "B", "", source="test"),
+            up._provider("c", "C", "", source="test"),
+        ]
+
+    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=reader, clock=lambda: 1000.0)
+    snapshot = monitor.get({}, {}, wait=5.0, order=["c"])
+    assert [p["id"] for p in snapshot["providers"]] == ["c", "a", "b"]
+
+
+def test_monitor_annotates_venice_renewal_between_readings(tmp_path):
+    state = {"usd": 5.0}
+
+    def reader(secrets, config):
+        provider = up._provider("venice", "Venice AI", "API credits", source="test")
+        provider["balances"] = [{"label": "USD balance", "value": state["usd"], "unit": "USD"}]
+        return [provider]
+
+    clock = {"t": 1000.0}
+    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=reader, clock=lambda: clock["t"])
+    monitor.get({}, {}, wait=5.0)
+    state["usd"] = 12.0
+    clock["t"] += 400
+    monitor.get({}, {}, wait=5.0)
+    provider = monitor.get({}, {}, wait=5.0)["providers"][0]
+    assert provider["events"][0]["label"] == "USD balance renewed"
+    assert provider["events"][0]["detail"] == "+$7.00"
+
+
+def _load_api_module():
+    import importlib.util
+    from pathlib import Path
+
+    __import__("pytest").importorskip("fastapi")
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("quota_sidebar_api_test", root / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_plugin_api_order_helper():
+    module = _load_api_module()
+    assert module._order({"provider_order": [" venice ", "", "nous"]}) == ["venice", "nous"]
+    assert module._order({}) == []
+    assert module._order({"provider_order": "venice"}) == []
+
+
+def test_plugin_api_snapshot_applies_order_and_hidden(monkeypatch, tmp_path):
+    module = _load_api_module()
+
+    def reader(secrets, config):
+        return [
+            up._provider("a", "A", "", source="test"),
+            up._provider("b", "B", "", source="test"),
+            up._provider("c", "C", "", source="test"),
+        ]
+
+    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=reader, clock=lambda: 1000.0)
+    monkeypatch.setattr(module, "_MONITOR", monitor)
+    monkeypatch.setattr(module, "_settings", lambda: ({}, {"provider_order": ["c"], "hidden_providers": ["b"]}))
+    snapshot = module.usage()
+    assert [p["id"] for p in snapshot["providers"]] == ["c", "a"]
+
+
+def test_connect_start_hides_the_device_secret(monkeypatch):
+    module = _load_api_module()
+    core = module._core()
+    monkeypatch.setattr(core, "opendesign_device_start", lambda: {
+        "device_id": "dev1",
+        "device_secret": "super-secret-device-token",
+        "user_code": "ABCD-1234",
+        "activation_url": "https://open-design.ai/cloud/device?code=ABCD-1234",
+        "interval": 2,
+        "expires_at": "2026-12-22T21:00:00Z",
+        "expires_ts": 4102444800.0,
+    })
+    started = module.opendesign_connect_start()
+    assert started["ok"] is True
+    assert started["device_id"] == "dev1"
+    assert started["user_code"] == "ABCD-1234"
+    assert "device_secret" not in started
+    assert "super-secret-device-token" not in json.dumps(started)
+
+
+def test_connect_status_stores_control_key_and_never_returns_it(monkeypatch):
+    import sys
+    import types
+
+    module = _load_api_module()
+    core = module._core()
+    monkeypatch.setattr(core, "opendesign_device_start", lambda: {
+        "device_id": "dev1",
+        "device_secret": "secret-1",
+        "user_code": "ABCD-1234",
+        "activation_url": "https://open-design.ai/cloud/device",
+        "interval": 2,
+        "expires_at": "2026-12-22T21:00:00Z",
+        "expires_ts": 4102444800.0,
+    })
+    module.opendesign_connect_start()
+
+    stored = {}
+    fake_config = types.ModuleType("hermes_cli.config")
+    fake_config.require_env_writable = lambda key, action: None
+    fake_config.save_env_value = lambda key, value: stored.__setitem__(key, value)
+    fake_config.load_config_readonly = lambda: {}
+    fake_cli = types.ModuleType("hermes_cli")
+    fake_cli.__path__ = []
+    fake_cli.config = fake_config
+    fake_constants = types.ModuleType("hermes_constants")
+    fake_constants.get_hermes_home = lambda: "/tmp/hermes"
+    fake_agent = types.ModuleType("agent")
+    fake_agent.__path__ = []
+    fake_secret = types.ModuleType("agent.secret_scope")
+    fake_secret.get_secret = lambda name: None
+    fake_secret.refresh_installed_secret_scope = lambda home: True
+    fake_agent.secret_scope = fake_secret
+    for name, mod in {
+        "hermes_cli": fake_cli,
+        "hermes_cli.config": fake_config,
+        "hermes_constants": fake_constants,
+        "agent": fake_agent,
+        "agent.secret_scope": fake_secret,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    monkeypatch.setattr(module, "_snapshot", lambda **kwargs: {"providers": []})
+    monkeypatch.setattr(core, "opendesign_device_poll", lambda device_id, secret: ("pending", None))
+    assert module.opendesign_connect_status(device_id="dev1")["status"] == "pending"
+    assert stored == {}
+
+    monkeypatch.setattr(core, "opendesign_device_poll", lambda device_id, secret: ("connected", "vela_ctrl_live"))
+    result = module.opendesign_connect_status(device_id="dev1")
+    assert result == {"ok": True, "status": "connected"}
+    assert stored == {"QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY": "vela_ctrl_live"}
+    assert "vela_ctrl_live" not in json.dumps(result)
+    assert module.opendesign_connect_status(device_id="dev1")["status"] == "unknown"
+
+
+def test_connect_status_reports_errors(monkeypatch):
+    module = _load_api_module()
+    core = module._core()
+    monkeypatch.setattr(core, "opendesign_device_start", lambda: {
+        "device_id": "dev2",
+        "device_secret": "secret-2",
+        "user_code": "WXYZ-0000",
+        "activation_url": "https://open-design.ai/cloud/device",
+        "interval": 2,
+        "expires_at": "2026-12-22T21:00:00Z",
+        "expires_ts": 4102444800.0,
+    })
+    module.opendesign_connect_start()
+    monkeypatch.setattr(core, "opendesign_device_poll", lambda device_id, secret: ("error", "the sign-in request expired — start again"))
+    result = module.opendesign_connect_status(device_id="dev2")
+    assert result["status"] == "error"
+    assert "expired" in result["error"]
+    assert module.opendesign_connect_status(device_id="dev2")["status"] == "unknown"

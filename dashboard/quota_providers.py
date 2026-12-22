@@ -31,10 +31,10 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 REFRESH_INTERVAL_S = 300
 MIN_REFRESH_INTERVAL_S = 60
@@ -100,19 +100,24 @@ def _global_address(host: str, port: int) -> str:
     return chosen
 
 
-def safe_get(
+def safe_request(
+    method: str,
     url: str,
     *,
     headers: Mapping[str, str] | None = None,
+    json_body: Mapping | None = None,
     timeout: float = 12.0,
     max_bytes: int = 1_048_576,
 ) -> tuple[int, bytes]:
-    """HTTPS GET pinned to a vetted public address, no redirects, bounded body.
+    """HTTPS request pinned to a vetted public address, no redirects, bounded body.
 
     The connection goes to the resolved IP while SNI and the Host header carry
     the real hostname, so certificate verification still checks the hostname
     and a second DNS lookup cannot redirect the request to a private address.
     """
+    verb = str(method or "GET").upper()
+    if verb not in ("GET", "POST"):
+        raise FetchError("only GET and POST are allowed")
     parts = urlsplit(url)
     if parts.scheme != "https":
         raise FetchError("only https URLs are allowed")
@@ -130,15 +135,18 @@ def safe_get(
     request_headers = {"Host": host if port == 443 else f"{host}:{port}", "Accept": "application/json"}
     for key, value in (headers or {}).items():
         request_headers[key] = value
+    if json_body is not None:
+        request_headers["Content-Type"] = "application/json"
 
     import httpx
 
     ip_host = f"[{ip}]" if ":" in ip else ip
     with httpx.Client(verify=True, follow_redirects=False, trust_env=False, timeout=timeout) as client:
         with client.stream(
-            "GET",
+            verb,
             f"https://{ip_host}:{port}{path}",
             headers=request_headers,
+            json=json_body,
             extensions={"sni_hostname": host},
         ) as response:
             status = response.status_code
@@ -150,6 +158,17 @@ def safe_get(
                 if len(body) > max_bytes:
                     raise FetchError("response too large")
             return status, bytes(body)
+
+
+def safe_get(
+    url: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout: float = 12.0,
+    max_bytes: int = 1_048_576,
+) -> tuple[int, bytes]:
+    """HTTPS GET through the pinned-address guard."""
+    return safe_request("GET", url, headers=headers, timeout=timeout, max_bytes=max_bytes)
 
 
 def _json_object(body: bytes) -> dict:
@@ -709,7 +728,7 @@ def _od_windows(payload: dict) -> tuple[list[dict], str | None, bool | None]:
         windows_out.append(_window(label, used / limit * 100.0, item.get("resetsAt")))
     tier = plan_obj.get("tier") or payload.get("tier")
     eligible = plan_obj.get("eligible")
-    return windows_out, (str(tier) if tier else None), (eligible if isinstance(eligible, bool) else None)
+    return windows_out, (str(tier).title() if tier else None), (eligible if isinstance(eligible, bool) else None)
 
 
 def _read_opendesign(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
@@ -819,6 +838,120 @@ def _read_opendesign(secrets: Mapping[str, str], config: Mapping | None) -> dict
         provider["notes"].append("Partial read: " + "; ".join(errors[:2]))
     provider["links"].append({"label": "Open cloud dashboard", "url": LINK_OPENDESIGN})
     return provider
+
+
+OPENDESIGN_CLI_VERSION = "0.1.4"
+OPENDESIGN_DEVICE_START = f"{OPENDESIGN_API}/api/v1/cli/device-authorizations"
+OPENDESIGN_DEVICE_TOKEN = f"{OPENDESIGN_API}/api/v1/cli/device-authorizations/{{device_id}}/token"
+
+
+def _opendesign_url_ok(url: object) -> bool:
+    if not isinstance(url, str) or not url:
+        return False
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and (host == "open-design.ai" or host.endswith(".open-design.ai"))
+
+
+def _od_device_headers() -> dict[str, str]:
+    return {
+        "Accept": "application/json",
+        "User-Agent": USER_AGENT,
+        "Origin": "https://open-design.ai",
+        "Referer": "https://open-design.ai/cloud/dashboard",
+    }
+
+
+def opendesign_device_start(host: str | None = None) -> dict:
+    """Start the official device-code sign-in (the flow `vela login` runs).
+
+    Returns the public half of the authorization plus the device secret, which
+    the caller keeps server-side and never forwards to the renderer.
+    """
+    name = (host or socket.gethostname() or "").strip()
+    if not name:
+        raise FetchError("could not read this computer's hostname for the OpenDesign sign-in")
+    status, body = safe_request(
+        "POST",
+        OPENDESIGN_DEVICE_START,
+        headers=_od_device_headers(),
+        json_body={"cliVersion": OPENDESIGN_CLI_VERSION, "host": name[:120], "profile": "prod"},
+    )
+    payload = _json_object(body) if body.strip() else {}
+    if status not in (200, 201):
+        raise FetchError(f"OpenDesign sign-in answered HTTP {status}")
+    device_id = str(payload.get("deviceId") or "").strip()
+    secret = str(payload.get("deviceSecret") or "").strip()
+    if not device_id or not secret:
+        raise FetchError("OpenDesign sign-in returned no device authorization")
+    interval = _num(payload.get("pollIntervalSeconds"))
+    raw_exp = payload.get("expiresAt")
+    expires_ts = _parse_iso(raw_exp)
+    if expires_ts is None:
+        number = _num(raw_exp)
+        if number and number > 1e11:
+            expires_ts = number / 1000.0
+        elif number and number > 1e9:
+            expires_ts = number
+    expires_ts = expires_ts or (time.time() + 600)
+    activation = payload.get("activationUrl")
+    if not _opendesign_url_ok(activation):
+        activation = LINK_OPENDESIGN
+    return {
+        "device_id": device_id,
+        "device_secret": secret,
+        "user_code": str(payload.get("userCode") or "").strip()[:32],
+        "activation_url": str(activation),
+        "interval": int(max(2, min(10, interval or 2))),
+        "expires_at": _iso(datetime.fromtimestamp(expires_ts, UTC)),
+        "expires_ts": expires_ts,
+    }
+
+
+def _od_control_key(payload: dict) -> str | None:
+    """Find the control key in a device-token response (top level or under user/metadata)."""
+    candidates: list = [payload.get("controlKey"), payload.get("control")]
+    user = payload.get("user")
+    if isinstance(user, dict):
+        candidates.extend([user.get("controlKey"), user.get("control")])
+        metadata = user.get("metadata")
+        if isinstance(metadata, dict):
+            candidates.extend([metadata.get("control"), metadata.get("controlKey")])
+    for value in candidates:
+        text = str(value or "").strip()
+        if text.startswith("vela_ctrl_"):
+            return text
+    return None
+
+
+def opendesign_device_poll(device_id: str, device_secret: str) -> tuple[str, str | None]:
+    """Poll one step of the device sign-in: ("pending"|"connected"|"error", detail)."""
+    url = OPENDESIGN_DEVICE_TOKEN.format(device_id=quote(str(device_id), safe=""))
+    status, body = safe_request(
+        "POST",
+        url,
+        headers=_od_device_headers(),
+        json_body={"deviceSecret": device_secret},
+    )
+    try:
+        payload = json.loads(body.decode("utf-8", "replace")) if body.strip() else {}
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if status == 200:
+        key = _od_control_key(payload)
+        if key:
+            return "connected", key
+        state = str(payload.get("status") or "").lower()
+        if state in ("expired", "canceled", "cancelled", "denied", "rejected"):
+            return "error", f"the sign-in request was {state} — start again"
+        return "pending", None
+    if status == 404:
+        return "error", "the sign-in request expired — start again"
+    if status == 401:
+        return "error", "the sign-in code is no longer valid — start again"
+    return "error", f"OpenDesign sign-in answered HTTP {status}"
 
 
 def _read_opencode_go(secrets: Mapping[str, str], config: Mapping | None) -> dict | None:
@@ -1076,6 +1209,74 @@ def read_all(secrets: Mapping[str, str], config: Mapping | None) -> list[dict]:
 # --------------------------------------------------------------------------- #
 
 
+def order_providers(providers: list[dict], order: list[str] | None) -> list[dict]:
+    """Apply the user's ``provider_order``: listed ids first in that order, the rest follow."""
+    if not order or not isinstance(order, (list, tuple)):
+        return providers
+    rank: dict[str, int] = {}
+    for index, pid in enumerate(order):
+        key = str(pid or "").strip().lower()
+        if key and key not in rank:
+            rank[key] = index
+    fallback = (max(rank.values()) + 1) if rank else 0
+    indexed = list(enumerate(providers))
+    indexed.sort(key=lambda pair: (rank.get(str(pair[1].get("id", "")).lower(), fallback), pair[0]))
+    return [provider for _index, provider in indexed]
+
+
+def _balance_value(provider: dict, label: str) -> float | None:
+    for balance in provider.get("balances") or []:
+        if isinstance(balance, dict) and balance.get("label") == label:
+            return _num(balance.get("value"))
+    return None
+
+
+def _epoch_reset(provider: dict) -> str | None:
+    for reset in provider.get("resets") or []:
+        if isinstance(reset, dict) and reset.get("label") == "DIEM epoch":
+            value = reset.get("reset_at")
+            return str(value) if value else None
+    return None
+
+
+def annotate_renewals(new: list[dict], previous: list[dict] | None, *, now: float) -> list[dict]:
+    """Record balance increases and epoch rollovers between two readings.
+
+    A balance that went up since the last reading is a renewal/top-up; a moved
+    DIEM epoch boundary is the daily rollover. Events stay on the provider
+    (newest first, at most three) so the pane can say "renewed 2 hr ago".
+    """
+    prev_by_id = {p.get("id"): p for p in (previous or []) if isinstance(p, dict) and p.get("id")}
+    at = _iso(datetime.fromtimestamp(now, UTC))
+    for provider in new:
+        if not isinstance(provider, dict):
+            continue
+        prev = prev_by_id.get(provider.get("id"))
+        if not isinstance(prev, dict) or prev.get("status") != "ok" or provider.get("status") != "ok":
+            continue
+        kept = [e for e in (prev.get("events") or []) if isinstance(e, dict)]
+        fresh: list[dict] = []
+        for label, unit in (("USD balance", "USD"), ("DIEM", "DIEM")):
+            before, after = _balance_value(prev, label), _balance_value(provider, label)
+            if before is None or after is None:
+                continue
+            delta = after - before
+            if delta >= 0.005:
+                fresh.append({
+                    "label": f"{label} renewed",
+                    "detail": f"+${delta:.2f}" if unit == "USD" else f"+{delta:.2f} DIEM",
+                    "at": at,
+                })
+        old_epoch, new_epoch = _epoch_reset(prev), _epoch_reset(provider)
+        if old_epoch and new_epoch and new_epoch != old_epoch:
+            fresh.append({"label": "DIEM epoch rolled over", "detail": None, "at": at})
+        if fresh:
+            provider["events"] = (fresh + kept)[:3]
+        elif kept:
+            provider["events"] = kept[:3]
+    return new
+
+
 def merge_providers(new: list[dict], previous: list[dict] | None) -> list[dict]:
     """Keep the last good reading of a provider whose fresh read failed."""
     prev_by_id = {p.get("id"): p for p in (previous or []) if isinstance(p, dict) and p.get("id")}
@@ -1175,7 +1376,15 @@ class UsageMonitor:
 
     # -- refresh ----------------------------------------------------------- #
 
-    def refresh(self, secrets: Mapping[str, str], config: Mapping | None, *, interval: int, ctx=None) -> None:
+    def refresh(
+        self,
+        secrets: Mapping[str, str],
+        config: Mapping | None,
+        *,
+        interval: int,
+        ctx=None,
+        order: list[str] | None = None,
+    ) -> None:
         try:
             if ctx is not None:
                 providers = ctx.run(self._reader, secrets, config)
@@ -1183,10 +1392,13 @@ class UsageMonitor:
                 providers = self._reader(secrets, config)
             if not isinstance(providers, list):
                 providers = []
+            now = self._clock()
             with self._lock:
                 previous = (self._snapshot or {}).get("providers")
                 merged = merge_providers(providers, previous)
-                snapshot = build_snapshot(merged, now=self._clock(), refresh_interval=interval)
+                merged = annotate_renewals(merged, previous, now=now)
+                merged = order_providers(merged, order)
+                snapshot = build_snapshot(merged, now=now, refresh_interval=interval)
                 self._snapshot = snapshot
             self._save_disk(snapshot)
         except Exception:
@@ -1204,6 +1416,7 @@ class UsageMonitor:
         wait: float = 0.0,
         interval: int = REFRESH_INTERVAL_S,
         ctx=None,
+        order: list[str] | None = None,
     ) -> dict:
         interval = max(MIN_REFRESH_INTERVAL_S, int(interval or REFRESH_INTERVAL_S))
         now = self._clock()
@@ -1230,7 +1443,7 @@ class UsageMonitor:
             thread = threading.Thread(
                 target=self.refresh,
                 args=(secrets, config),
-                kwargs={"interval": interval, "ctx": ctx},
+                kwargs={"interval": interval, "ctx": ctx, "order": order},
                 name="quota-sidebar-refresh",
                 daemon=True,
             )

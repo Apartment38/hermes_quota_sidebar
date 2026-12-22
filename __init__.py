@@ -16,7 +16,7 @@ from pathlib import Path
 
 TOOLSET = "quota-sidebar"
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 SCHEMA = {
     "name": "quota_sidebar",
@@ -117,6 +117,8 @@ def _handler(args: dict | None = None, **_kwargs) -> str:
             interval = max(60, min(3600, int(settings.get("refresh_seconds") or 300)))
         except (TypeError, ValueError):
             interval = 300
+        order = settings.get("provider_order")
+        order = [str(item).strip() for item in order if str(item).strip()] if isinstance(order, list) else []
         snapshot = _monitor(core).get(
             _secrets(core),
             config if isinstance(config, dict) else {},
@@ -124,11 +126,14 @@ def _handler(args: dict | None = None, **_kwargs) -> str:
             wait=8.0,
             interval=interval,
             ctx=contextvars.copy_context(),
+            order=order,
         )
         hidden = settings.get("hidden_providers")
         if isinstance(hidden, list):
             hidden_ids = {str(item).strip().lower() for item in hidden if str(item).strip()}
             snapshot["providers"] = [p for p in snapshot.get("providers", []) if str(p.get("id", "")).lower() not in hidden_ids]
+        if order:
+            snapshot["providers"] = core.order_providers(snapshot.get("providers", []), order)
         wanted = str(args.get("provider") or "").strip().lower()
         if wanted:
             snapshot["providers"] = [p for p in snapshot.get("providers", []) if str(p.get("id", "")).lower() == wanted]

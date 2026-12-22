@@ -451,3 +451,128 @@ def test_config_provider_tokens_collects_nested_providers():
     assert "https://amr-link.open-design.ai/v1" in tokens
     assert up._config_mentions(config, ("open-design",)) is True
     assert up._config_mentions(config, ("opencode-go",)) is False
+
+# --------------------------------------------------------------------------- #
+# Provider order, renewal events, OpenDesign device sign-in
+# --------------------------------------------------------------------------- #
+
+
+def test_order_providers_moves_listed_ids_first_and_keeps_the_rest():
+    providers = [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}]
+    assert [p["id"] for p in up.order_providers(providers, ["c", "a"])] == ["c", "a", "b", "d"]
+    assert up.order_providers(providers, []) is providers
+    assert [p["id"] for p in up.order_providers(providers, ["zzz"])] == ["a", "b", "c", "d"]
+    assert [p["id"] for p in up.order_providers(providers, ["B", " b ", "d"])] == ["b", "d", "a", "c"]
+
+
+def _venice_reading(usd, epoch, events=None):
+    provider = up._provider("venice", "Venice AI", "API credits", source="test")
+    provider["balances"] = [{"label": "USD balance", "value": usd, "unit": "USD"}]
+    provider["resets"] = [{"label": "DIEM epoch", "reset_at": epoch, "detail": "daily"}]
+    if events:
+        provider["events"] = events
+    return provider
+
+
+def test_annotate_renewals_records_balance_increase_and_epoch_rollover():
+    previous = [_venice_reading(5.0, "2026-12-23T00:00:00Z")]
+    fresh = [_venice_reading(8.5, "2026-12-24T00:00:00Z")]
+    out = up.annotate_renewals(fresh, previous, now=1797972000.0)
+    labels = [event["label"] for event in out[0]["events"]]
+    assert labels == ["USD balance renewed", "DIEM epoch rolled over"]
+    assert out[0]["events"][0]["detail"] == "+$3.50"
+    assert out[0]["events"][0]["at"].startswith("2026-12-")
+
+
+def test_annotate_renewals_ignores_decreases_and_keeps_history():
+    previous = [_venice_reading(9.0, "2026-12-23T00:00:00Z")]
+    fresh = [_venice_reading(4.0, "2026-12-23T00:00:00Z")]
+    up.annotate_renewals(fresh, previous, now=1797972000.0)
+    assert "events" not in fresh
+
+    history = [{"label": "USD balance renewed", "detail": "+$1.00", "at": "2026-12-20T00:00:00Z"}]
+    previous = [_venice_reading(5.0, "2026-12-23T00:00:00Z", events=history)]
+    fresh = [_venice_reading(5.0, "2026-12-23T00:00:00Z")]
+    up.annotate_renewals(fresh, previous, now=1797972000.0)
+    assert fresh[0]["events"] == history
+
+
+def test_annotate_renewals_skips_error_readings():
+    previous = [_venice_reading(5.0, "2026-12-23T00:00:00Z")]
+    failed = up._error_provider("venice", "Venice AI", "API credits", source="test", error="HTTP 503")
+    failed["balances"] = [{"label": "USD balance", "value": 50.0, "unit": "USD"}]
+    up.annotate_renewals([failed], previous, now=1797972000.0)
+    assert "events" not in failed
+
+
+def test_safe_request_rejects_unsupported_methods():
+    with pytest.raises(up.FetchError):
+        up.safe_request("DELETE", "https://api.venice.ai/x")
+    with pytest.raises(up.FetchError):
+        up.safe_request("POST", "http://api.venice.ai/x")
+
+
+def test_opendesign_device_start_posts_the_cli_authorization(monkeypatch):
+    body = json.dumps({
+        "deviceId": "dev1",
+        "deviceSecret": "secret-1",
+        "userCode": "ABCD-1234",
+        "activationUrl": "https://open-design.ai/cloud/device?code=ABCD-1234",
+        "pollIntervalSeconds": 3,
+        "expiresAt": "2026-12-22T21:00:00Z",
+    }).encode()
+    captured = {}
+
+    def fake(method, url, *, headers=None, json_body=None, **kwargs):
+        captured.update(method=method, url=url, body=json_body, headers=dict(headers or {}))
+        return 200, body
+
+    monkeypatch.setattr(up, "safe_request", fake)
+    started = up.opendesign_device_start(host="test-host")
+    assert captured["method"] == "POST"
+    assert captured["url"].endswith("/api/v1/cli/device-authorizations")
+    assert captured["body"] == {"cliVersion": "0.1.4", "host": "test-host", "profile": "prod"}
+    assert captured["headers"]["Origin"] == "https://open-design.ai"
+    assert started["device_id"] == "dev1"
+    assert started["device_secret"] == "secret-1"
+    assert started["user_code"] == "ABCD-1234"
+    assert started["interval"] == 3
+    assert started["activation_url"].startswith("https://open-design.ai/")
+
+
+def test_opendesign_device_start_rejects_foreign_activation_url(monkeypatch):
+    body = json.dumps({"deviceId": "d", "deviceSecret": "s", "activationUrl": "https://evil.example/x"}).encode()
+    monkeypatch.setattr(up, "safe_request", lambda *a, **k: (200, body))
+    started = up.opendesign_device_start(host="h")
+    assert started["activation_url"] == up.LINK_OPENDESIGN
+
+
+def test_opendesign_device_start_error_status(monkeypatch):
+    monkeypatch.setattr(up, "safe_request", lambda *a, **k: (503, b"{}"))
+    with pytest.raises(up.FetchError):
+        up.opendesign_device_start(host="h")
+
+
+def test_opendesign_device_poll_states(monkeypatch):
+    responses = [
+        (200, json.dumps({"status": "pending"}).encode()),
+        (200, json.dumps({"controlKey": "vela_ctrl_abc", "user": {"id": "u"}}).encode()),
+        (401, b'{"error":"invalid_device_secret"}'),
+        (404, b"{}"),
+        (200, json.dumps({"status": "expired"}).encode()),
+    ]
+    monkeypatch.setattr(up, "safe_request", lambda *a, **k: responses.pop(0))
+    assert up.opendesign_device_poll("d1", "s") == ("pending", None)
+    assert up.opendesign_device_poll("d1", "s") == ("connected", "vela_ctrl_abc")
+    state, detail = up.opendesign_device_poll("d1", "s")
+    assert state == "error" and "no longer valid" in detail
+    state, detail = up.opendesign_device_poll("d1", "s")
+    assert state == "error" and "expired" in detail
+    state, detail = up.opendesign_device_poll("d1", "s")
+    assert state == "error" and "expired" in detail
+
+
+def test_od_control_key_reads_nested_metadata():
+    assert up._od_control_key({"user": {"metadata": {"control": "vela_ctrl_x"}}}) == "vela_ctrl_x"
+    assert up._od_control_key({"user": {"controlKey": "vela_ctrl_y"}}) == "vela_ctrl_y"
+    assert up._od_control_key({"runtimeKey": "sk-amr-x"}) is None

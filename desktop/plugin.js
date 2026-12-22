@@ -1,6 +1,7 @@
 /**
- * Hermes Quota Sidebar — remaining AI quota, credits, reset times and banked manual
- * resets for the providers configured in Hermes, as a right-hand sidebar pane.
+ * Hermes Quota Sidebar — remaining AI quota, credits, reset times and banked
+ * manual resets for the providers configured in Hermes, as a right-hand
+ * sidebar pane.
  *
  * Data comes from this plugin's own gateway namespace (`ctx.rest('/usage')`,
  * `ctx.rest('/refresh')`). The renderer never sees a credential and never
@@ -16,21 +17,26 @@ import {
   Tip,
   atom,
   haptic,
+  host,
   icons,
+  queryClient,
   relativeTime,
   useMutation,
   useQuery,
   useQueryClient,
   useValue
 } from '@hermes/plugin-sdk'
+import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'quota-sidebar'
-const VERSION = '0.1.0'
+const VERSION = '0.2.0'
 const QUERY_KEY = [ID, 'usage']
 const TICK_MS = 30000
 const POLL_MS = 60000
 const REFRESH_POLL_MS = 2000
+const COLLAPSED_KEY = 'collapsed'
+const OPENDESIGN_ID = 'open-design'
 
 /** Shared clock so every countdown re-renders together, without a bare timer. */
 const nowAtom = atom(Date.now())
@@ -42,10 +48,6 @@ const ACCENT = 'var(--ui-accent)'
 const TRACK = 'color-mix(in srgb, var(--ui-text-quaternary) 22%, transparent)'
 const TINT = 'color-mix(in srgb, var(--ui-accent) 10%, transparent)'
 const DIVIDER = '1px solid var(--ui-stroke-secondary)'
-
-function pctText(value) {
-  return typeof value === 'number' && isFinite(value) ? `${Math.round(value)}%` : ''
-}
 
 function moneyText(value, unit) {
   if (typeof value !== 'number' || !isFinite(value)) return ''
@@ -68,17 +70,19 @@ function whenText(resetAt, now, verb, pastVerb) {
   return `${past ? pastVerb || verb || 'resets' : verb || 'resets'} ${relativeTime(ts, now)}`
 }
 
-function Bar({ used }) {
-  const clamped = Math.max(0, Math.min(100, typeof used === 'number' && isFinite(used) ? used : 0))
+/** Full at 100% left, shrinking as quota is used. */
+function Bar({ remaining }) {
+  const value = Math.max(0, Math.min(100, typeof remaining === 'number' && isFinite(remaining) ? remaining : 0))
   return jsx('div', {
     role: 'progressbar',
+    'aria-label': 'remaining',
     'aria-valuemin': 0,
     'aria-valuemax': 100,
-    'aria-valuenow': Math.round(clamped),
+    'aria-valuenow': Math.round(value),
     style: { height: 4, borderRadius: 999, overflow: 'hidden', background: TRACK },
     children: jsx('div', {
       style: {
-        width: `${clamped}%`,
+        width: `${value}%`,
         height: '100%',
         borderRadius: 999,
         background: ACCENT,
@@ -130,7 +134,7 @@ function WindowRow({ win, now }) {
           low ? jsx(Badge, { variant: 'warn', size: 'xs', children: 'low' }) : null
         ]
       }),
-      used !== null ? jsx(Bar, { used }) : null,
+      remaining !== null ? jsx(Bar, { remaining }) : null,
       reset
         ? jsx('span', {
             style: { fontSize: '0.66rem', color: MUTED },
@@ -171,40 +175,261 @@ function LinkRow({ link, onOpen }) {
   })
 }
 
-function ProviderCard({ provider, now, onOpen }) {
-  const status = provider.status
+function providerSummary(provider) {
+  const parts = []
+  for (const win of (provider.windows || []).slice(0, 2)) {
+    if (typeof win.remaining_percent === 'number') parts.push(`${win.label} ${Math.round(win.remaining_percent)}%`)
+  }
+  if (!parts.length) {
+    const balance = (provider.balances || [])[0]
+    if (balance) {
+      const text = moneyText(balance.value, balance.unit)
+      if (text) parts.push(text)
+    }
+  }
+  if (!parts.length && provider.status === 'needs_setup') parts.push('needs setup')
+  if (!parts.length && provider.error) parts.push(provider.error)
+  return parts.join(' · ')
+}
+
+function statusLabel(provider) {
+  if (provider.stale) return 'stale'
+  if (provider.status === 'needs_setup') return 'needs setup'
+  if (provider.status === 'error') return 'error'
+  return null
+}
+
+function IconButton({ label, onClick, disabled, children }) {
+  return jsx(Tip, {
+    label,
+    children: jsx(Button, {
+      variant: 'ghost',
+      size: 'icon',
+      'aria-label': label,
+      disabled: Boolean(disabled),
+      onClick,
+      children
+    })
+  })
+}
+
+/** "Connect OpenDesign": the same device-code sign-in the official CLI runs. */
+function ConnectPanel({ ctx }) {
+  const client = useQueryClient()
+  const [session, setSession] = useState(null)
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState(null)
+
+  const start = async () => {
+    setStarting(true)
+    setError(null)
+    try {
+      const started = await ctx.rest('/opendesign/connect/start', { method: 'POST' })
+      if (!started || !started.ok || !started.device_id) throw new Error('start failed')
+      setSession({
+        deviceId: started.device_id,
+        userCode: started.user_code || '',
+        activationUrl: started.activation_url || '',
+        interval: started.interval || 2
+      })
+    } catch (err) {
+      setError('Could not start the OpenDesign sign-in.')
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const cancel = async () => {
+    const deviceId = session && session.deviceId
+    setSession(null)
+    if (!deviceId) return
+    try {
+      await ctx.rest(`/opendesign/connect/cancel?deviceId=${encodeURIComponent(deviceId)}`, { method: 'POST' })
+    } catch (err) {
+      /* best-effort */
+    }
+  }
+
+  const poll = useQuery({
+    queryKey: [ID, 'od-connect', session && session.deviceId],
+    queryFn: () => ctx.rest(`/opendesign/connect/status?deviceId=${encodeURIComponent(session.deviceId)}`),
+    enabled: Boolean(session && session.deviceId),
+    staleTime: 0,
+    refetchInterval: query => {
+      const state = query.state.data && query.state.data.status
+      return state === 'pending' ? Math.max(2000, (session.interval || 2) * 1000) : false
+    }
+  })
+
+  const state = poll.data && poll.data.status
+  useEffect(() => {
+    if (state === 'connected') {
+      haptic('tap')
+      setSession(null)
+      client.invalidateQueries({ queryKey: QUERY_KEY })
+      client.invalidateQueries({ queryKey: [ID, 'od-connect'] })
+    }
+  }, [state])
+
+  const openApproval = () => {
+    const url = session && session.activationUrl
+    if (typeof url !== 'string' || !url.startsWith('https://')) return
+    try {
+      if (new URL(url).hostname.endsWith('open-design.ai')) void ctx.os.openExternal(url)
+    } catch (err) {
+      /* ignore a malformed URL */
+    }
+  }
+
+  if (!session) {
+    return jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 }, children: [
+      jsx(Button, {
+        variant: 'secondary',
+        size: 'xs',
+        disabled: starting,
+        onClick: () => void start(),
+        children: starting ? 'Starting sign-in…' : 'Connect OpenDesign'
+      }),
+      error ? jsx('span', { style: { fontSize: '0.66rem', color: MUTED }, children: error }) : null
+    ] })
+  }
+
+  const failed = state === 'error' || state === 'unknown'
+  const failureText = failed
+    ? (poll.data && poll.data.error) || 'The sign-in request expired — start again.'
+    : null
+
+  return jsxs('div', {
+    style: {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 6,
+      padding: '7px 8px',
+      borderRadius: 4,
+      background: TINT
+    },
+    children: [
+      jsx('span', { style: { fontSize: '0.68rem', color: SECONDARY }, children: 'Approve this code in OpenDesign:' }),
+      jsx('span', {
+        style: {
+          fontSize: '0.95rem',
+          fontWeight: 700,
+          letterSpacing: '0.06em',
+          color: PRIMARY,
+          fontVariantNumeric: 'tabular-nums'
+        },
+        children: session.userCode || '—'
+      }),
+      failureText
+        ? jsx('span', { style: { fontSize: '0.66rem', color: MUTED }, children: failureText })
+        : jsx('span', {
+            style: { fontSize: '0.66rem', color: MUTED },
+            children: 'Waiting for approval… this finishes by itself.'
+          }),
+      jsxs('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }, children: [
+        jsx(Button, {
+          variant: 'secondary',
+          size: 'xs',
+          disabled: !session.activationUrl,
+          onClick: openApproval,
+          children: 'Open approval page'
+        }),
+        jsx(Button, {
+          variant: 'ghost',
+          size: 'xs',
+          onClick: () => void cancel(),
+          children: failed ? 'Start over' : 'Cancel'
+        })
+      ] })
+    ]
+  })
+}
+
+function ProviderCard({ provider, now, onOpen, ctx, collapsed, onToggleCollapse, editing, canMoveUp, canMoveDown, onMove }) {
+  const status = statusLabel(provider)
+  const summary = collapsed ? providerSummary(provider) : ''
+
+  const header = jsxs('div', {
+    style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 },
+    children: [
+      jsx('button', {
+        type: 'button',
+        'aria-expanded': !collapsed,
+        'aria-label': collapsed ? `Expand ${provider.name}` : `Collapse ${provider.name}`,
+        onClick: onToggleCollapse,
+        style: {
+          display: 'inline-flex',
+          alignItems: 'center',
+          padding: 0,
+          border: 'none',
+          background: 'none',
+          cursor: 'pointer',
+          color: MUTED
+        },
+        children: jsx(collapsed ? icons.ChevronRight : icons.ChevronDown, { size: 13, 'aria-hidden': true })
+      }),
+      jsx('span', {
+        style: {
+          fontSize: '0.8rem',
+          fontWeight: 600,
+          color: PRIMARY,
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap'
+        },
+        title: provider.subtitle || provider.name,
+        children: provider.name
+      }),
+      provider.plan ? jsx(Badge, { variant: 'muted', size: 'xs', children: provider.plan }) : null,
+      status
+        ? jsx('span', { style: { marginLeft: 'auto', fontSize: '0.64rem', color: MUTED, whiteSpace: 'nowrap' }, children: status })
+        : null,
+      editing
+        ? jsxs('span', { style: { marginLeft: status ? 4 : 'auto', display: 'inline-flex', gap: 2 }, children: [
+            jsx(IconButton, {
+              label: 'Move up',
+              disabled: !canMoveUp,
+              onClick: () => onMove(-1),
+              children: jsx(icons.ChevronUp, { size: 13, 'aria-hidden': true })
+            }),
+            jsx(IconButton, {
+              label: 'Move down',
+              disabled: !canMoveDown,
+              onClick: () => onMove(1),
+              children: jsx(icons.ChevronDown, { size: 13, 'aria-hidden': true })
+            })
+          ] })
+        : null
+    ]
+  })
+
+  if (collapsed) {
+    return jsxs('div', {
+      style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '8px 12px', borderBottom: DIVIDER },
+      children: [
+        header,
+        summary
+          ? jsx('span', {
+              style: {
+                fontSize: '0.66rem',
+                color: MUTED,
+                paddingLeft: 17,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              },
+              children: summary
+            })
+          : null
+      ]
+    })
+  }
 
   return jsxs('div', {
     style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', borderBottom: DIVIDER },
     children: [
-      jsxs('div', {
-        style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
-        children: [
-          jsx('span', {
-            style: {
-              fontSize: '0.8rem',
-              fontWeight: 600,
-              color: PRIMARY,
-              minWidth: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap'
-            },
-            title: provider.subtitle || provider.name,
-            children: provider.name
-          }),
-          provider.plan ? jsx(Badge, { variant: 'muted', size: 'xs', children: provider.plan }) : null,
-          provider.stale
-            ? jsx('span', { style: { marginLeft: 'auto', fontSize: '0.64rem', color: MUTED }, children: 'stale' })
-            : null,
-          status === 'needs_setup'
-            ? jsx('span', { style: { marginLeft: 'auto', fontSize: '0.64rem', color: MUTED }, children: 'needs setup' })
-            : null,
-          status === 'error' && !provider.stale
-            ? jsx('span', { style: { marginLeft: 'auto', fontSize: '0.64rem', color: MUTED }, children: 'error' })
-            : null
-        ]
-      }),
+      header,
       ...(provider.balances || []).map((balance, index) =>
         jsxs(
           'div',
@@ -244,6 +469,20 @@ function ProviderCard({ provider, now, onOpen }) {
           `${provider.id}-reset-${index}`
         )
       }),
+      ...(provider.events || []).map((event, index) => {
+        const at = event.at ? Date.parse(event.at) : NaN
+        const when = isFinite(at) ? relativeTime(at, now) : null
+        const text = [event.label, event.detail].filter(Boolean).join(' ')
+        return jsx(
+          'span',
+          {
+            style: { fontSize: '0.66rem', color: SECONDARY },
+            title: event.at || undefined,
+            children: when ? `${text} · ${when}` : text
+          },
+          `${provider.id}-event-${index}`
+        )
+      }),
       ...(provider.manual_resets || []).map((manual, index) => {
         const count = typeof manual.count === 'number' ? manual.count : 0
         const noun = count === 1 ? manual.label || 'reset' : manual.plural || `${manual.label || 'reset'}s`
@@ -280,6 +519,9 @@ function ProviderCard({ provider, now, onOpen }) {
       provider.hint
         ? jsx('span', { style: { fontSize: '0.66rem', color: MUTED }, children: provider.hint })
         : null,
+      provider.id === OPENDESIGN_ID && provider.status !== 'ok'
+        ? jsx(ConnectPanel, { ctx })
+        : null,
       (provider.links || []).length
         ? jsx(LinkRow, { link: provider.links[0], onOpen })
         : null
@@ -288,8 +530,14 @@ function ProviderCard({ provider, now, onOpen }) {
 }
 
 function UsagePane({ ctx }) {
-  const queryClient = useQueryClient()
+  const client = useQueryClient()
   const now = useValue(nowAtom)
+  const [editing, setEditing] = useState(false)
+  const [savingOrder, setSavingOrder] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => {
+    const stored = ctx.storage.get(COLLAPSED_KEY, [])
+    return Array.isArray(stored) ? stored.filter(id => typeof id === 'string') : []
+  })
 
   const usage = useQuery({
     queryKey: QUERY_KEY,
@@ -302,8 +550,8 @@ function UsagePane({ ctx }) {
     mutationFn: () => ctx.rest('/refresh', { method: 'POST' }),
     onSuccess: data => {
       haptic('tap')
-      if (data) queryClient.setQueryData(QUERY_KEY, data)
-      queryClient.invalidateQueries({ queryKey: QUERY_KEY })
+      if (data) client.setQueryData(QUERY_KEY, data)
+      client.invalidateQueries({ queryKey: QUERY_KEY })
     }
   })
 
@@ -312,11 +560,46 @@ function UsagePane({ ctx }) {
     void ctx.os.openExternal(url)
   }
 
+  const toggleCollapse = id => {
+    setCollapsed(previous => {
+      const next = previous.includes(id) ? previous.filter(item => item !== id) : [...previous, id]
+      ctx.storage.set(COLLAPSED_KEY, next)
+      return next
+    })
+  }
+
   const data = usage.data
   const providers = (data && Array.isArray(data.providers) && data.providers) || []
   const refreshing = Boolean((data && data.refreshing) || usage.isFetching || refresh.isPending)
   const updatedAt = data && data.refreshed_at ? Date.parse(data.refreshed_at) : NaN
   const updated = isFinite(updatedAt) ? relativeTime(updatedAt, now) : null
+
+  const moveProvider = async (id, delta) => {
+    const ids = providers.map(provider => provider.id)
+    const from = ids.indexOf(id)
+    const to = from + delta
+    if (from < 0 || to < 0 || to >= ids.length) return
+    const next = ids.slice()
+    ;[next[from], next[to]] = [next[to], next[from]]
+    const byId = new Map(providers.map(provider => [provider.id, provider]))
+    const reordered = next.map(pid => byId.get(pid)).filter(Boolean)
+    if (data) client.setQueryData(QUERY_KEY, { ...data, providers: reordered })
+    setSavingOrder(true)
+    try {
+      const result = await host.request('plugins.manage', {
+        action: 'settings',
+        key: ID,
+        values: { provider_order: next }
+      })
+      if (result && result.ok === false) throw new Error('settings write refused')
+      haptic('tap')
+    } catch (err) {
+      host.notify({ kind: 'error', message: 'Could not save the provider order.' })
+      client.invalidateQueries({ queryKey: QUERY_KEY })
+    } finally {
+      setSavingOrder(false)
+    }
+  }
 
   let body
   if (usage.isLoading && !data) {
@@ -328,7 +611,7 @@ function UsagePane({ ctx }) {
     body = jsxs('div', {
       style: { display: 'flex', flexDirection: 'column', gap: 6, padding: 16 },
       children: [
-        jsx('span', { style: { fontSize: '0.8rem', fontWeight: 600, color: PRIMARY }, children: 'Usage is unavailable' }),
+        jsx('span', { style: { fontSize: '0.8rem', fontWeight: 600, color: PRIMARY }, children: 'Quota is unavailable' }),
         jsx('span', { style: { fontSize: '0.7rem', color: MUTED }, children: 'The plugin backend did not answer. Check that the plugin is enabled and the gateway restarted.' })
       ]
     })
@@ -343,9 +626,28 @@ function UsagePane({ ctx }) {
           children: [jsx(GlyphSpinner, { ariaLabel: 'Reading providers' }), 'Reading providers…']
         })
   } else {
-    body = providers.map(provider =>
-      jsx(ProviderCard, { provider, now, onOpen: open }, provider.id || provider.name)
-    )
+    body = jsxs('div', { style: { display: 'flex', flexDirection: 'column' }, children: [
+      editing
+        ? jsx('div', {
+            style: { padding: '5px 12px', fontSize: '0.64rem', color: MUTED, borderBottom: DIVIDER },
+            children: 'Use the arrows to reorder providers. The order is saved to this plugin’s settings.'
+          })
+        : null,
+      ...providers.map((provider, index) =>
+        jsx(ProviderCard, {
+          provider,
+          now,
+          onOpen: open,
+          ctx,
+          collapsed: collapsed.includes(provider.id),
+          onToggleCollapse: () => toggleCollapse(provider.id),
+          editing,
+          canMoveUp: index > 0,
+          canMoveDown: index < providers.length - 1,
+          onMove: delta => void moveProvider(provider.id, delta)
+        }, provider.id || provider.name)
+      )
+    ] })
   }
 
   return jsxs('div', {
@@ -355,7 +657,7 @@ function UsagePane({ ctx }) {
         style: {
           display: 'flex',
           alignItems: 'center',
-          gap: 8,
+          gap: 2,
           padding: '8px 12px',
           borderBottom: DIVIDER,
           flex: '0 0 auto'
@@ -375,18 +677,21 @@ function UsagePane({ ctx }) {
               })
             ]
           }),
-          jsx(Tip, {
+          providers.length > 1
+            ? jsx(IconButton, {
+                label: editing ? 'Done reordering' : 'Reorder providers',
+                disabled: savingOrder,
+                onClick: () => setEditing(value => !value),
+                children: jsx(editing ? icons.Check : icons.Pencil, { size: 14, 'aria-hidden': true })
+              })
+            : null,
+          jsx(IconButton, {
             label: 'Refresh now',
-            children: jsx(Button, {
-              variant: 'ghost',
-              size: 'icon',
-              'aria-label': 'Refresh quota',
-              disabled: Boolean(refresh.isPending),
-              onClick: () => refresh.mutate(),
-              children: refreshing
-                ? jsx(GlyphSpinner, { ariaLabel: 'Refreshing' })
-                : jsx(icons.RefreshCw, { size: 14, 'aria-hidden': true })
-            })
+            disabled: Boolean(refresh.isPending),
+            onClick: () => refresh.mutate(),
+            children: refreshing
+              ? jsx(GlyphSpinner, { ariaLabel: 'Refreshing' })
+              : jsx(icons.RefreshCw, { size: 14, 'aria-hidden': true })
           })
         ]
       }),
@@ -417,6 +722,9 @@ export default {
   name: 'Hermes Quota Sidebar',
   register(ctx) {
     ctx.setInterval(() => nowAtom.set(Date.now()), TICK_MS)
+    ctx.onEvent('plugin.quota-sidebar.settings.changed', () => {
+      queryClient.invalidateQueries({ queryKey: QUERY_KEY })
+    })
     ctx.register({
       id: 'usage-pane',
       area: 'panes',
