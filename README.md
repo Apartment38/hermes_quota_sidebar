@@ -1,4 +1,4 @@
-# Hermes Quota Sidebar — Hermes plugin
+# Hermes Quota Sidebar
 
 Remaining AI quota and credits, reset times, and banked manual resets for the
 providers configured in Hermes — in a **right-hand sidebar pane** in Hermes
