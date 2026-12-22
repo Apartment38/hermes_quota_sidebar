@@ -13,6 +13,7 @@ import {
   Button,
   EmptyState,
   GlyphSpinner,
+  STATUSBAR_AREAS,
   ScrollArea,
   Tip,
   atom,
@@ -30,13 +31,24 @@ import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'quota-sidebar'
-const VERSION = '0.3.0'
+const VERSION = '0.4.0'
 const QUERY_KEY = [ID, 'usage']
 const TICK_MS = 30000
 const POLL_MS = 60000
 const REFRESH_POLL_MS = 2000
 const COLLAPSED_KEY = 'collapsed'
 const OPENDESIGN_ID = 'open-design'
+const PANE_ID = `${ID}:usage-pane`
+const CHIP_SHORT_NAMES = {
+  'openai-codex': 'Codex',
+  'google-antigravity': 'Google One',
+  venice: 'Venice',
+  'open-design': 'OpenDesign',
+  openrouter: 'OpenRouter',
+  'opencode-go': 'OpenCode Go',
+  'opencode-zen': 'OpenCode Zen',
+  nous: 'Nous'
+}
 
 /** Shared clock so every countdown re-renders together, without a bare timer. */
 const nowAtom = atom(Date.now())
@@ -717,6 +729,104 @@ function UsagePane({ ctx }) {
   })
 }
 
+/** Map a Hermes provider slug (e.g. `custom:open-design.ai`, `venice`) to a quota card id. */
+function quotaIdFor(provider, providers) {
+  const slug = String(provider || '').trim().toLowerCase()
+  if (!slug) return null
+  if (providers.some(item => item.id === slug)) return slug
+  if (slug.includes('open-design') || slug.includes('open_design')) return OPENDESIGN_ID
+  if (slug.includes('antigravity')) return 'google-antigravity'
+  if (slug.includes('opencode-go') || slug.includes('opencode_go')) return 'opencode-go'
+  if (slug.includes('opencode-zen') || slug.includes('opencode_zen')) return 'opencode-zen'
+  if (slug.includes('codex')) return 'openai-codex'
+  if (slug.includes('venice')) return 'venice'
+  if (slug.includes('openrouter')) return 'openrouter'
+  if (slug.includes('nous')) return 'nous'
+  return null
+}
+
+/** The single figure a chip shows: the tightest window, else the first balance, else the status. */
+function providerFigure(provider) {
+  let worst = null
+  for (const win of provider.windows || []) {
+    if (typeof win.remaining_percent !== 'number') continue
+    if (!worst || win.remaining_percent < worst.remaining_percent) worst = win
+  }
+  if (worst) {
+    const label = String(worst.label || '').trim()
+    const pct = `${Math.round(worst.remaining_percent)}%`
+    return label && label.length <= 8 ? `${label} ${pct}` : pct
+  }
+  const balance = (provider.balances || [])[0]
+  if (balance) {
+    const text = moneyText(balance.value, balance.unit)
+    if (text) return text
+  }
+  if (provider.status === 'needs_setup') return 'needs setup'
+  if (provider.status === 'error') return 'error'
+  return ''
+}
+
+function providerTooltip(provider) {
+  const lines = [provider.plan ? `${provider.name} · ${provider.plan}` : provider.name]
+  for (const win of provider.windows || []) {
+    if (typeof win.remaining_percent === 'number') lines.push(`${win.label}: ${Math.round(win.remaining_percent)}% left`)
+  }
+  for (const balance of provider.balances || []) {
+    const text = moneyText(balance.value, balance.unit)
+    if (text) lines.push(`${balance.label}: ${text}`)
+  }
+  if (provider.status !== 'ok' && provider.hint) lines.push(provider.hint)
+  return `${lines.join(' · ')} — click to open the Quota sidebar`
+}
+
+/** Status-bar chip: the current chat provider's remaining quota, opening the Quota pane on click. */
+function QuotaChip({ ctx }) {
+  const sessionId = useValue(host.state.focusedSessionId)
+  const model = useValue(host.state.model)
+  const usage = useQuery({
+    queryKey: QUERY_KEY,
+    queryFn: () => ctx.rest('/usage'),
+    staleTime: 15000,
+    refetchInterval: POLL_MS
+  })
+  const current = useQuery({
+    queryKey: [ID, 'current-provider', sessionId || '', model || ''],
+    queryFn: () => host.request('model.options', sessionId ? { session_id: sessionId } : {}),
+    staleTime: 30000,
+    refetchInterval: 60000
+  })
+
+  const providers = (usage.data && Array.isArray(usage.data.providers) && usage.data.providers) || []
+  const slug = current.data && current.data.provider
+  const quotaId = quotaIdFor(slug, providers)
+  const provider = quotaId ? providers.find(item => item.id === quotaId) : null
+  if (!provider) return null
+
+  const figure = providerFigure(provider)
+  const short = CHIP_SHORT_NAMES[provider.id] || provider.name
+  const label = [short, figure].filter(Boolean).join(' ')
+  const open = () => {
+    haptic('tap')
+    if (typeof host.revealPane === 'function') host.revealPane(PANE_ID)
+    else if (typeof ctx.runAction === 'function') void ctx.runAction('view.toggleRightSidebar')
+  }
+
+  return jsx(Tip, {
+    label: providerTooltip(provider),
+    children: jsxs(Button, {
+      variant: 'ghost',
+      size: 'micro',
+      'aria-label': `Quota for ${provider.name}: ${figure || 'no reading'}. Open the Quota sidebar.`,
+      onClick: open,
+      children: [
+        jsx(icons.Activity, { size: 12, 'aria-hidden': true }),
+        jsx('span', { children: label })
+      ]
+    })
+  })
+}
+
 export default {
   id: ID,
   name: 'Hermes Quota Sidebar',
@@ -731,6 +841,12 @@ export default {
       title: 'Quota',
       data: { placement: 'right', width: '320px', minWidth: '260px' },
       render: () => jsx(UsagePane, { ctx })
+    })
+    ctx.register({
+      id: 'quota-chip',
+      area: STATUSBAR_AREAS.right,
+      order: 84,
+      render: () => jsx(QuotaChip, { ctx })
     })
   }
 }

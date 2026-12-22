@@ -3,7 +3,7 @@
   "label": "Hermes Quota Sidebar",
   "description": "Quota, credits, reset times and banked manual resets for the AI providers configured in Hermes, shown in the Desktop right sidebar.",
   "icon": "Gauge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "tab": {
     "hidden": true
   },

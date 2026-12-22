@@ -38,6 +38,15 @@ its credential is missing, its card says what to set instead of guessing.
   buttons and the order is saved to the plugin's `provider_order` setting.
 - **Refresh** re-reads every provider in the background (short cooldown).
 
+### Status bar chip
+
+The status bar carries a small chip for the **provider of the focused chat**
+(read from the gateway's `model.options` for that session): `Codex Weekly 75%`,
+`Venice $8.93`, `OpenDesign Weekly 97%`. It shows the tightest window when the
+provider has windows, otherwise its first balance. Clicking the chip reveals
+the Quota pane in the right sidebar. A provider the plugin does not monitor
+(such as a local model) shows no chip.
+
 ## Getting credentials
 
 Credentials live in Hermes' `.env` through the settings form; nothing is pasted

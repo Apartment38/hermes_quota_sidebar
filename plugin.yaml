@@ -2,11 +2,12 @@
 manifest_version: 2
 api_version: 1
 name: quota-sidebar
-version: "0.3.0"
+version: "0.4.0"
 description: >-
   Shows remaining AI subscription quota, API credits, reset times and banked
   manual resets for the providers configured in Hermes, as a right-hand sidebar
-  panel in Hermes Desktop plus a quota_sidebar tool. Reads only: Hermes'
+  panel in Hermes Desktop, a status bar chip for the current chat provider, and
+  a quota_sidebar tool. Reads only: Hermes'
   account-usage API (Codex, OpenRouter, OpenCode Go, Nous), Venice's
   rate-limits endpoint, the local Antigravity CLI (`agy usage`), and OpenDesign /
   OpenCode Zen through a control credential the user pastes into plugin
