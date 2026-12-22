@@ -1,0 +1,80 @@
+# Native Hermes plugin manifest. Quote version. Keep provides_* identical to what register() does.
+manifest_version: 2
+api_version: 1
+name: quota-sidebar
+version: "0.1.0"
+description: >-
+  Shows remaining AI subscription quota, API credits, reset times and banked
+  manual resets for the providers configured in Hermes, as a right-hand sidebar
+  panel in Hermes Desktop plus a quota_sidebar tool. Reads only: Hermes'
+  account-usage API (Codex, OpenRouter, OpenCode Go, Nous), Venice's
+  rate-limits endpoint, the local Antigravity CLI (`agy usage`), and OpenDesign /
+  OpenCode Zen through a control credential the user pastes into plugin
+  settings. Disclosure: network calls to those providers, one local subprocess
+  (`agy usage --json`), a background refresh thread, and credentials read only
+  through Hermes' secret scope. Never spends credits, redeems resets or changes
+  a plan.
+author: mcgheee
+license: MIT
+homepage: https://github.com/Apartment38/hermes_quota_sidebar
+tags: [usage, quota, credits, sidebar, desktop, billing]
+requires_hermes: ">=0.23.0"
+provides_tools:
+  - quota_sidebar
+provides_hooks: []
+requires_env: []
+requires_auth:
+  - openai-codex
+  - nous
+config_schema:
+  opendesign_control_key:
+    type: secret
+    env: QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY
+    label: OpenDesign control key
+    description: >-
+      Optional. Control key (vela_ctrl_...) from OpenDesign's desktop/CLI sign-in.
+      The sk-amr inference key cannot read Coding Plan quota. Read-only use.
+  opendesign_cookie:
+    type: secret
+    env: QUOTA_SIDEBAR_OPENDESIGN_COOKIE
+    label: OpenDesign console cookie
+    description: >-
+      Optional alternative to the control key: the Cookie header from a signed-in
+      open-design.ai cloud dashboard session. Read-only use.
+  opencode_console_cookie:
+    type: secret
+    env: QUOTA_SIDEBAR_OPENCODE_COOKIE
+    label: OpenCode console cookie
+    description: >-
+      Optional. The Cookie header from a signed-in opencode.ai console session
+      (__Host-console_session). Needed for the Zen balance; OpenCode Go quota
+      comes from its API key instead. Read-only use.
+  venice_api_key:
+    type: secret
+    env: VENICE_API_KEY
+    label: Venice API key
+    description: >-
+      Optional: reuses Hermes' existing VENICE_API_KEY. Any Venice key reports its
+      own balances and rate limits.
+  opencode_go_api_key:
+    type: secret
+    env: OPENCODE_GO_API_KEY
+    label: OpenCode Go API key
+    description: "Optional: reuses Hermes' existing OPENCODE_GO_API_KEY."
+  opencode_zen_api_key:
+    type: secret
+    env: OPENCODE_ZEN_API_KEY
+    label: OpenCode Zen API key
+    description: >-
+      Optional: reuses Hermes' existing OPENCODE_ZEN_API_KEY. Its presence shows
+      the OpenCode Zen card.
+  refresh_seconds:
+    type: int
+    default: 300
+    label: Refresh interval (seconds)
+    description: "How often the background refresh re-reads providers (60-3600)."
+  hidden_providers:
+    type: list
+    default: []
+    label: Hidden providers
+    description: "Provider ids to leave out of the panel, e.g. [venice, nous]."

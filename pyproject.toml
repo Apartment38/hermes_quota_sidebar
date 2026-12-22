@@ -1,0 +1,16 @@
+[project]
+name = "quota-sidebar"
+version = "0.1.0"
+description = "Hermes plugin: remaining AI quota and credits in a Desktop sidebar panel."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+# No runtime dependencies beyond what Hermes already ships (httpx, fastapi).
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<9",
+  "pyyaml>=6,<7",
+  "ruamel.yaml>=0.18,<0.19",
+  "tiktoken>=0.7,<1"
+]
