@@ -913,6 +913,7 @@ function PluginSettings({ ctx }) {
   const [secretsNote, setSecretsNote] = useState(null)
 
   const configData = config.data
+  const configUnavailable = Boolean(config.isError) && !configData
   const storedSettings = (configData && configData.settings) || null
   // Until the user edits a field, the form mirrors the saved settings.
   const prefs =
@@ -1264,10 +1265,15 @@ function PluginSettings({ ctx }) {
                 prefsNote ? jsx('span', { style: { fontSize: '0.68rem', color: MUTED }, children: prefsNote }) : null
               ] })
             ] })
-          : jsxs('div', {
-              style: { display: 'flex', alignItems: 'center', gap: 8, color: MUTED, fontSize: '0.76rem' },
-              children: [jsx(GlyphSpinner, { ariaLabel: 'Loading settings' }), 'Loading settings…']
-            })
+          : configUnavailable
+            ? jsx('div', {
+                style: { fontSize: '0.76rem', color: SECONDARY },
+                children: 'Settings are unavailable right now. Restart the gateway so the plugin backend reloads, then reopen this page.'
+              })
+            : jsxs('div', {
+                style: { display: 'flex', alignItems: 'center', gap: 8, color: MUTED, fontSize: '0.76rem' },
+                children: [jsx(GlyphSpinner, { ariaLabel: 'Loading settings' }), 'Loading settings…']
+              })
       ]
     }),
 
@@ -1333,10 +1339,15 @@ function PluginSettings({ ctx }) {
                 secretsNote ? jsx('span', { style: { fontSize: '0.68rem', color: MUTED }, children: secretsNote }) : null
               ] })
             ] })
-          : jsxs('div', {
-              style: { display: 'flex', alignItems: 'center', gap: 8, color: MUTED, fontSize: '0.76rem' },
-              children: [jsx(GlyphSpinner, { ariaLabel: 'Loading credentials' }), 'Loading credentials…']
-            })
+          : configUnavailable
+            ? jsx('div', {
+                style: { fontSize: '0.76rem', color: SECONDARY },
+                children: 'Credentials are unavailable right now. Restart the gateway so the plugin backend reloads, then reopen this page.'
+              })
+            : jsxs('div', {
+                style: { display: 'flex', alignItems: 'center', gap: 8, color: MUTED, fontSize: '0.76rem' },
+                children: [jsx(GlyphSpinner, { ariaLabel: 'Loading credentials' }), 'Loading credentials…']
+              })
       ]
     })
   ] })
