@@ -162,12 +162,12 @@ def test_antigravity_parses_agy_usage(monkeypatch):
     provider = up._read_antigravity({}, {})
     assert provider["status"] == "ok"
     labels = [w["label"] for w in provider["windows"]]
-    # 5-hour meters first, then the weekly meters.
-    assert labels == ["Gemini Models · 5-hour", "Claude and GPT models · 5-hour", "Gemini Models · Weekly"]
+    # Each model group stays together, its 5-hour meter above its weekly meter.
+    assert labels == ["Gemini Models · 5-hour", "Gemini Models · Weekly", "Claude and GPT models · 5-hour"]
     assert provider["windows"][0]["used_percent"] == 36.0
-    assert provider["windows"][1]["used_percent"] == 0.0
-    assert "reset_at" not in provider["windows"][1]
-    assert provider["windows"][2]["used_percent"] == 20.0
+    assert provider["windows"][1]["used_percent"] == 20.0
+    assert provider["windows"][2]["used_percent"] == 0.0
+    assert "reset_at" not in provider["windows"][2]
 
 
 def test_antigravity_hidden_without_cli(monkeypatch):

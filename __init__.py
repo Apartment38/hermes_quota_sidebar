@@ -16,7 +16,7 @@ from pathlib import Path
 
 TOOLSET = "quota-sidebar"
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 SCHEMA = {
     "name": "quota_sidebar",

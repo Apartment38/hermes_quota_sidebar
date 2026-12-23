@@ -31,7 +31,7 @@ import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'quota-sidebar'
-const VERSION = '0.6.0'
+const VERSION = '0.6.1'
 const QUERY_KEY = [ID, 'usage']
 const TICK_MS = 30000
 const POLL_MS = 60000
@@ -1378,7 +1378,6 @@ export default {
       ctx.registerSettingsPage({
         id: 'settings',
         title: 'Hermes Quota Sidebar',
-        icon: 'credit-card',
         order: 60,
         render: () => jsx(PluginSettings, { ctx })
       })
