@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 REFRESH_INTERVAL_S = 300
 MIN_REFRESH_INTERVAL_S = 60
@@ -1251,6 +1251,58 @@ def read_all(secrets: Mapping[str, str], config: Mapping | None, options: Mappin
 # --------------------------------------------------------------------------- #
 # Snapshot cache
 # --------------------------------------------------------------------------- #
+
+
+ORDER_FILENAME = "order.json"
+MAX_ORDER_ITEMS = 50
+_ORDER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+
+
+def _clean_order(raw) -> list[str]:
+    """Keep only well-formed, unique provider ids (lowercase), in order."""
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw[:MAX_ORDER_ITEMS]:
+        if not isinstance(item, str):
+            continue
+        key = item.strip().lower()
+        if key and key not in seen and _ORDER_ID_RE.match(key):
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def order_path() -> Path:
+    from plugins.plugin_storage import plugin_data_dir
+
+    return plugin_data_dir(PLUGIN_ID) / ORDER_FILENAME
+
+
+def read_saved_order() -> list[str]:
+    """The user's saved provider order (empty when never set)."""
+    try:
+        path = order_path()
+        if path.stat().st_size > 16384:
+            return []
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # missing file, unreadable, bad JSON, or no storage dir
+        return []
+    return _clean_order(data.get("order") if isinstance(data, dict) else data)
+
+
+def save_order(order) -> list[str]:
+    """Persist the provider order atomically; returns the cleaned list."""
+    clean = _clean_order(order)
+    path = order_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{ORDER_FILENAME}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"order": clean}, handle)
+    os.replace(tmp, path)
+    return clean
 
 
 def order_providers(providers: list[dict], order: list[str] | None) -> list[dict]:

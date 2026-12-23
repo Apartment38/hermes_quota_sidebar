@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 
 router = APIRouter()
 
@@ -81,6 +81,10 @@ def _hidden(settings: dict) -> set[str]:
 
 
 def _order(settings: dict) -> list[str]:
+    """Provider order: the saved order file (set by the settings page) wins, then a legacy setting."""
+    saved = _core().read_saved_order()
+    if saved:
+        return saved
     value = settings.get("provider_order")
     if not isinstance(value, list):
         return []
@@ -128,7 +132,7 @@ def _filtered(snapshot: dict, hidden: set[str]) -> dict:
     return out
 
 
-def _snapshot(force: bool, wait: float) -> dict:
+def _snapshot(force: bool, wait: float, *, include_hidden: bool = False) -> dict:
     core = _core()
     config, settings = _settings()
     ctx = contextvars.copy_context()
@@ -142,10 +146,14 @@ def _snapshot(force: bool, wait: float) -> dict:
         order=_order(settings),
         options=_options(settings),
     )
-    snapshot = _filtered(snapshot, _hidden(settings))
+    if include_hidden:
+        snapshot = dict(snapshot)
+        snapshot["hidden"] = sorted(_hidden(settings))
+    else:
+        snapshot = _filtered(snapshot, _hidden(settings))
     order = _order(settings)
     if order:
-        # Apply the current setting even when the cached snapshot predates it.
+        # Apply the current order even when the cached snapshot predates it.
         snapshot["providers"] = core.order_providers(snapshot.get("providers", []), order)
     return snapshot
 
@@ -157,12 +165,26 @@ def health() -> dict[str, Any]:
 
 
 @router.get("/usage")
-def usage() -> dict[str, Any]:
-    """Return the cached snapshot, refreshing in the background when stale."""
+def usage(include_hidden: bool = False) -> dict[str, Any]:
+    """Return the cached snapshot, refreshing in the background when stale.
+
+    ``include_hidden`` is for the settings page's order editor, which lists
+    every detected provider (hidden ones included) so they keep their place.
+    """
     try:
-        return _snapshot(force=False, wait=8.0)
+        return _snapshot(force=False, wait=8.0, include_hidden=include_hidden)
     except Exception as exc:  # never leak a credential through a traceback
         raise HTTPException(status_code=502, detail=f"usage snapshot unavailable ({type(exc).__name__})") from None
+
+
+@router.post("/order")
+def set_order(payload: dict = Body(...)) -> dict[str, Any]:
+    """Save the provider order chosen in the settings page (or the pane's reorder buttons)."""
+    try:
+        order = _core().save_order(payload.get("order"))
+    except OSError:
+        raise HTTPException(status_code=500, detail="could not save the provider order") from None
+    return {"ok": True, "order": order}
 
 
 @router.post("/refresh")

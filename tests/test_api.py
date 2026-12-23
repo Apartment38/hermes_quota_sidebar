@@ -339,3 +339,41 @@ def test_monitor_forwards_options_to_reader(tmp_path):
     monitor = up.UsageMonitor(cache_dir=tmp_path, reader=reader, clock=lambda: 1000.0)
     monitor.get({}, {}, wait=5.0, options={"venice_rollover_day": 15})
     assert seen["options"] == {"venice_rollover_day": 15}
+
+def test_save_and_read_order_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setattr(up, "order_path", lambda: tmp_path / "order.json")
+    assert up.read_saved_order() == []
+    cleaned = up.save_order(["Venice", "nous", "venice", "../x", "open-design", 7, ""])
+    assert cleaned == ["venice", "nous", "open-design"]
+    assert up.read_saved_order() == ["venice", "nous", "open-design"]
+    assert json.loads((tmp_path / "order.json").read_text()) == {"order": ["venice", "nous", "open-design"]}
+    assert up.save_order("not-a-list") == []
+
+
+def test_order_endpoint_saves_and_usage_applies_it(monkeypatch, tmp_path):
+    module = _load_api_module()
+    core = module._core()
+    monkeypatch.setattr(core, "order_path", lambda: tmp_path / "order.json")
+
+    def reader(secrets, config, options=None):
+        return [
+            up._provider("a", "A", "", source="test"),
+            up._provider("b", "B", "", source="test"),
+            up._provider("c", "C", "", source="test"),
+        ]
+
+    monitor = up.UsageMonitor(cache_dir=tmp_path, reader=reader, clock=lambda: 1000.0)
+    monkeypatch.setattr(module, "_MONITOR", monitor)
+    monkeypatch.setattr(module, "_settings", lambda: ({}, {"hidden_providers": ["b"]}))
+    assert module.set_order({"order": ["c", "a", "b"]}) == {"ok": True, "order": ["c", "a", "b"]}
+    assert [p["id"] for p in module.usage()["providers"]] == ["c", "a"]
+    snap = module.usage(include_hidden=True)
+    assert [p["id"] for p in snap["providers"]] == ["c", "a", "b"]
+    assert snap["hidden"] == ["b"]
+
+
+def test_order_falls_back_to_the_legacy_setting(monkeypatch, tmp_path):
+    module = _load_api_module()
+    core = module._core()
+    monkeypatch.setattr(core, "order_path", lambda: tmp_path / "missing.json")
+    assert module._order({"provider_order": [" venice ", "", "nous"]}) == ["venice", "nous"]

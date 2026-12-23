@@ -34,8 +34,10 @@ its credential is missing, its card says what to set instead of guessing.
 - **Collapse** a provider with the chevron in its header (state is remembered
   per provider in the app's plugin storage). A collapsed card still shows its
   plan and a one-line summary (`5-hour 11% · Weekly 75%`, or the balance).
-- **Reorder** with the pencil button in the pane header: each card gets ↑ / ↓
-  buttons and the order is saved to the plugin's `provider_order` setting.
+- **Reorder** in **Settings → Plugins → Hermes Quota Sidebar** (the landing
+  page lists the detected providers; drag a row or select one and use
+  **Move up** / **Move down**). The pane header's pencil button does the same
+  thing as a shortcut.
 - **Refresh** re-reads every provider in the background (short cooldown).
 
 ### Status bar chip
@@ -89,6 +91,14 @@ Review). If it is not visible: ⌘K → **Reload desktop plugins**, or
 
 ## Settings (Settings → Plugins → Hermes Quota Sidebar)
 
+The entry's landing page is the **Provider order** editor: the providers the
+plugin detected (hidden ones included, marked `hidden`) are listed and can be
+reordered by dragging a row or by selecting one and pressing **Move up** /
+**Move down**. The order is saved to `order.json` in the plugin's data dir and
+applies to the Quota pane, the status bar chip and the `quota_sidebar` tool.
+Credentials and the other settings live in the **Agent settings** sub-page
+(the schema form).
+
 | Key | Type | Purpose |
 |---|---|---|
 | `opendesign_control_key` | secret (`QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY`) | OpenDesign control key (`vela_ctrl_…`); filled by **Connect OpenDesign** or pasted |
@@ -100,7 +110,6 @@ Review). If it is not visible: ⌘K → **Reload desktop plugins**, or
 | `refresh_seconds` | int, default `300` (60–3600) | Background refresh interval |
 | `venice_rollover_day` | int, default `0` (off) | Day of the month (1–31, UTC) the Venice subscription credits renew |
 | `opendesign_rollover_day` | int, default `0` (off) | Day of the month (1–31, UTC) the OpenDesign credit balance renews |
-| `provider_order` | list, default `[]` | Provider ids in display order (also written by the pane's reorder buttons) |
 | `hidden_providers` | list, default `[]` | Provider ids to leave out (`venice`, `nous`, …) |
 
 Codex and Nous use the active Hermes sign-in (`requires_auth:

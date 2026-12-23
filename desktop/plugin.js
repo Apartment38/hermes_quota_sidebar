@@ -31,7 +31,7 @@ import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'quota-sidebar'
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 const QUERY_KEY = [ID, 'usage']
 const TICK_MS = 30000
 const POLL_MS = 60000
@@ -598,12 +598,8 @@ function UsagePane({ ctx }) {
     if (data) client.setQueryData(QUERY_KEY, { ...data, providers: reordered })
     setSavingOrder(true)
     try {
-      const result = await host.request('plugins.manage', {
-        action: 'settings',
-        key: ID,
-        values: { provider_order: next }
-      })
-      if (result && result.ok === false) throw new Error('settings write refused')
+      const result = await ctx.rest('/order', { method: 'POST', body: { order: next } })
+      if (!result || result.ok === false) throw new Error('order write refused')
       haptic('tap')
     } catch (err) {
       host.notify({ kind: 'error', message: 'Could not save the provider order.' })
@@ -780,6 +776,27 @@ function providerTooltip(provider) {
   return `${lines.join(' · ')} — click to open the Quota sidebar`
 }
 
+/** A coin glyph for the status bar chip (the app's icon set has no coin). */
+function CoinIcon({ size = 12 }) {
+  return jsxs('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+    className: 'shrink-0',
+    children: [
+      jsx('circle', { cx: 12, cy: 12, r: 9 }, 'coin'),
+      jsx('path', { d: 'M14.6 9.1a2.7 2.7 0 0 0-2.4-1.3c-1.6 0-2.7.9-2.7 2.1 0 2.9 5.2 1.4 5.2 4.2 0 1.2-1.1 2.1-2.7 2.1a2.8 2.8 0 0 1-2.5-1.4' }, 'curve'),
+      jsx('path', { d: 'M12 6.5v11' }, 'stem')
+    ]
+  })
+}
+
 /** Status-bar chip: the current chat provider's remaining quota, opening the Quota pane on click. */
 function QuotaChip({ ctx }) {
   const sessionId = useValue(host.state.focusedSessionId)
@@ -821,11 +838,231 @@ function QuotaChip({ ctx }) {
       className:
         'inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] tabular-nums transition-colors text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground',
       children: [
-        jsx(icons.Activity, { size: 12, 'aria-hidden': true }),
+        jsx(CoinIcon, { size: 12 }),
         jsx('span', { children: label })
       ]
     })
   })
+}
+
+/** Settings ▸ Plugins ▸ Hermes Quota Sidebar: reorder the detected providers. */
+function OrderSettings({ ctx }) {
+  const client = useQueryClient()
+  const usage = useQuery({
+    queryKey: [ID, 'order-editor'],
+    queryFn: () => ctx.rest('/usage?include_hidden=1'),
+    staleTime: 15000
+  })
+  const [order, setOrder] = useState(null)
+  const [selected, setSelected] = useState(null)
+  const [dragId, setDragId] = useState(null)
+  const [dropTarget, setDropTarget] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState(null)
+
+  const data = usage.data
+  const providers = (data && Array.isArray(data.providers) && data.providers) || []
+  const byId = new Map(providers.map(provider => [provider.id, provider]))
+  const rows = []
+  const seen = new Set()
+  for (const id of order || []) {
+    const provider = byId.get(id)
+    if (provider && !seen.has(id)) {
+      rows.push(provider)
+      seen.add(id)
+    }
+  }
+  for (const provider of providers) {
+    if (!seen.has(provider.id)) rows.push(provider)
+  }
+
+  const commit = async nextIds => {
+    setOrder(nextIds)
+    setSaving(true)
+    setSaved(false)
+    setError(null)
+    try {
+      const result = await ctx.rest('/order', { method: 'POST', body: { order: nextIds } })
+      if (!result || result.ok === false) throw new Error('order write refused')
+      if (Array.isArray(result.order)) setOrder(result.order)
+      haptic('tap')
+      setSaved(true)
+      client.invalidateQueries({ queryKey: QUERY_KEY })
+      client.invalidateQueries({ queryKey: [ID, 'order-editor'] })
+    } catch (err) {
+      setError('Could not save the provider order. Try again.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const move = (id, delta) => {
+    const ids = rows.map(provider => provider.id)
+    const from = ids.indexOf(id)
+    const to = from + delta
+    if (from < 0 || to < 0 || to >= ids.length) return
+    ;[ids[from], ids[to]] = [ids[to], ids[from]]
+    setSelected(id)
+    void commit(ids)
+  }
+
+  const dropOn = targetId => {
+    const dragged = dragId
+    setDragId(null)
+    setDropTarget(null)
+    if (!dragged || dragged === targetId) return
+    const ids = rows.map(provider => provider.id).filter(id => id !== dragged)
+    const at = ids.indexOf(targetId)
+    if (at < 0) return
+    ids.splice(at, 0, dragged)
+    setSelected(dragged)
+    void commit(ids)
+  }
+
+  const selectedIndex = selected ? rows.findIndex(provider => provider.id === selected) : -1
+
+  if (usage.isLoading && !data) {
+    return jsxs('div', {
+      style: { display: 'flex', alignItems: 'center', gap: 8, color: MUTED, fontSize: '0.8rem' },
+      children: [jsx(GlyphSpinner, { ariaLabel: 'Reading providers' }), 'Reading providers…']
+    })
+  }
+  if (usage.isError && !data) {
+    return jsx('div', {
+      style: { fontSize: '0.8rem', color: SECONDARY },
+      children: 'Could not read the detected providers. Check that the plugin is enabled and the gateway restarted.'
+    })
+  }
+
+  const note = saving
+    ? 'Saving…'
+    : error
+      ? error
+      : saved
+        ? 'Saved — the Quota pane and the status bar chip follow this order.'
+        : 'Drag a row, or select one and use the buttons. The order also applies to the Quota pane and the status bar chip.'
+
+  return jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 560 }, children: [
+    jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 }, children: [
+      jsx('span', { style: { fontSize: '0.9rem', fontWeight: 600, color: PRIMARY }, children: 'Provider order' }),
+      jsx('span', { style: { fontSize: '0.75rem', color: SECONDARY }, children: note })
+    ] }),
+    rows.length
+      ? jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 }, children: [
+          jsxs('div', { style: { display: 'flex', gap: 6, alignItems: 'center' }, children: [
+            jsx(Button, {
+              variant: 'secondary',
+              size: 'xs',
+              disabled: selectedIndex <= 0 || saving,
+              onClick: () => move(selected, -1),
+              children: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 3 }, children: [
+                jsx(icons.ChevronUp, { size: 12, 'aria-hidden': true }),
+                'Move up'
+              ] })
+            }),
+            jsx(Button, {
+              variant: 'secondary',
+              size: 'xs',
+              disabled: selectedIndex < 0 || selectedIndex >= rows.length - 1 || saving,
+              onClick: () => move(selected, 1),
+              children: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 3 }, children: [
+                jsx(icons.ChevronDown, { size: 12, 'aria-hidden': true }),
+                'Move down'
+              ] })
+            }),
+            jsx('span', { style: { fontSize: '0.7rem', color: MUTED }, children: selected ? '' : 'Select a provider first' })
+          ] }),
+          jsx('div', {
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              borderRadius: 6,
+              border: DIVIDER,
+              overflow: 'hidden'
+            },
+            children: rows.map((provider, index) => {
+              const isSelected = provider.id === selected
+              const isDrop = provider.id === dropTarget
+              return jsxs('div', {
+                draggable: true,
+                onDragStart: event => {
+                  setDragId(provider.id)
+                  try {
+                    event.dataTransfer.setData('text/plain', provider.id)
+                    event.dataTransfer.effectAllowed = 'move'
+                  } catch (err) {
+                    /* some engines restrict dataTransfer */
+                  }
+                },
+                onDragEnd: () => {
+                  setDragId(null)
+                  setDropTarget(null)
+                },
+                onDragOver: event => {
+                  if (!dragId || dragId === provider.id) return
+                  event.preventDefault()
+                  try {
+                    event.dataTransfer.dropEffect = 'move'
+                  } catch (err) {
+                    /* ignore */
+                  }
+                  if (dropTarget !== provider.id) setDropTarget(provider.id)
+                },
+                onDrop: event => {
+                  event.preventDefault()
+                  dropOn(provider.id)
+                },
+                onClick: () => setSelected(provider.id),
+                role: 'button',
+                tabIndex: 0,
+                'aria-pressed': isSelected,
+                'aria-label': `${provider.name}, position ${index + 1} of ${rows.length}. ${isSelected ? 'Selected.' : 'Select to move.'}`,
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '7px 10px',
+                  cursor: 'grab',
+                  background: isDrop ? TINT : isSelected ? TINT : 'transparent',
+                  borderTop: index === 0 ? 'none' : DIVIDER,
+                  outline: isDrop ? `1px dashed ${ACCENT}` : 'none',
+                  outlineOffset: -1,
+                  opacity: dragId === provider.id ? 0.5 : 1,
+                  userSelect: 'none'
+                },
+                children: [
+                  jsx(icons.MoreVertical, { size: 13, 'aria-hidden': true, style: { color: MUTED } }),
+                  jsx('span', {
+                    style: {
+                      flex: '1 1 auto',
+                      minWidth: 0,
+                      fontSize: '0.8rem',
+                      color: PRIMARY,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap'
+                    },
+                    children: provider.name
+                  }),
+                  provider.plan ? jsx(Badge, { variant: 'muted', size: 'xs', children: provider.plan }) : null,
+                  (Array.isArray(data && data.hidden) ? data.hidden : []).includes(provider.id)
+                    ? jsx(Badge, { variant: 'muted', size: 'xs', children: 'hidden' })
+                    : null,
+                  jsx('span', {
+                    style: { fontSize: '0.68rem', color: MUTED, fontVariantNumeric: 'tabular-nums' },
+                    children: `#${index + 1}`
+                  })
+                ]
+              }, provider.id)
+            })
+          })
+        ] })
+      : jsx('div', {
+          style: { fontSize: '0.8rem', color: MUTED },
+          children: 'No providers detected yet. Configure a provider in Hermes, then come back.'
+        })
+  ] })
 }
 
 export default {
@@ -849,5 +1086,14 @@ export default {
       order: 84,
       render: () => jsx(QuotaChip, { ctx })
     })
+    if (typeof ctx.registerSettingsPage === 'function') {
+      ctx.registerSettingsPage({
+        id: 'settings',
+        title: 'Hermes Quota Sidebar',
+        icon: 'credit-card',
+        order: 60,
+        render: () => jsx(OrderSettings, { ctx })
+      })
+    }
   }
 }
