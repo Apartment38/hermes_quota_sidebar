@@ -2,7 +2,7 @@
 manifest_version: 2
 api_version: 1
 name: quota-sidebar
-version: "0.6.1"
+version: "0.7.0"
 description: >-
   Shows remaining AI subscription quota, API credits, reset times and banked
   manual resets for the providers configured in Hermes, as a right-hand sidebar
@@ -24,68 +24,11 @@ provides_tools:
   - quota_sidebar
 provides_hooks: []
 requires_env: []
+# Credentials are read through Hermes' secret scope and set on the plugin's own
+# settings page (Settings > Plugins > Hermes Quota Sidebar > Credentials):
+#   QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY, QUOTA_SIDEBAR_OPENDESIGN_COOKIE,
+#   QUOTA_SIDEBAR_OPENCODE_COOKIE, VENICE_API_KEY, OPENCODE_GO_API_KEY,
+#   OPENCODE_ZEN_API_KEY
 requires_auth:
   - openai-codex
   - nous
-config_schema:
-  opendesign_control_key:
-    type: secret
-    env: QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY
-    label: OpenDesign control key
-    description: >-
-      Optional. Control key (vela_ctrl_...) from OpenDesign's desktop/CLI sign-in.
-      The sk-amr inference key cannot read Coding Plan quota. Read-only use.
-  opendesign_cookie:
-    type: secret
-    env: QUOTA_SIDEBAR_OPENDESIGN_COOKIE
-    label: OpenDesign console cookie
-    description: >-
-      Optional alternative to the control key: the Cookie header from a signed-in
-      open-design.ai cloud dashboard session. Read-only use.
-  opencode_console_cookie:
-    type: secret
-    env: QUOTA_SIDEBAR_OPENCODE_COOKIE
-    label: OpenCode console cookie
-    description: >-
-      Optional. The Cookie header from a signed-in opencode.ai console session
-      (__Host-console_session). Needed for the Zen balance; OpenCode Go quota
-      comes from its API key instead. Read-only use.
-  venice_api_key:
-    type: secret
-    env: VENICE_API_KEY
-    label: Venice API key
-    description: >-
-      Optional: reuses Hermes' existing VENICE_API_KEY. Any Venice key reports its
-      own balances and rate limits.
-  opencode_go_api_key:
-    type: secret
-    env: OPENCODE_GO_API_KEY
-    label: OpenCode Go API key
-    description: "Optional: reuses Hermes' existing OPENCODE_GO_API_KEY."
-  opencode_zen_api_key:
-    type: secret
-    env: OPENCODE_ZEN_API_KEY
-    label: OpenCode Zen API key
-    description: >-
-      Optional: reuses Hermes' existing OPENCODE_ZEN_API_KEY. Its presence shows
-      the OpenCode Zen card.
-  refresh_seconds:
-    type: int
-    default: 300
-    label: Refresh interval (seconds)
-    description: "How often the background refresh re-reads providers (60-3600)."
-  venice_rollover_day:
-    type: int
-    default: 0
-    label: Venice monthly rollover day
-    description: "Day of the month (1-31, UTC) the Venice subscription credits renew; 0 turns the monthly renewal row off."
-  opendesign_rollover_day:
-    type: int
-    default: 0
-    label: OpenDesign monthly rollover day
-    description: "Day of the month (1-31, UTC) the OpenDesign credit balance renews; 0 turns the monthly renewal row off."
-  hidden_providers:
-    type: list
-    default: []
-    label: Hidden providers
-    description: "Provider ids to leave out of the panel, e.g. [venice, nous]."

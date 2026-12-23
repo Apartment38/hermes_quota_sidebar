@@ -92,11 +92,15 @@ def test_manifest_has_no_duplicate_keys():
     assert data["manifest_version"] == 2
 
 
-def test_manifest_secrets_use_dedicated_env_names():
-    schema = _manifest()["config_schema"]
-    assert schema["opendesign_control_key"]["env"] == "QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY"
-    assert schema["opencode_console_cookie"]["env"] == "QUOTA_SIDEBAR_OPENCODE_COOKIE"
-    assert schema["opendesign_control_key"]["type"] == "secret"
+def test_manifest_has_no_schema_form_so_the_settings_entry_is_one_page():
+    # The desktop folds a config_schema form under a plugin's settings page as an
+    # extra "Agent settings" sub-page ("2 pages"); the plugin's own page carries
+    # every setting, so the manifest declares no config_schema.
+    manifest = _manifest()
+    assert "config_schema" not in manifest
+    core = _load_plugin()._core()
+    assert "QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY" in core.SECRET_NAMES
+    assert "QUOTA_SIDEBAR_OPENCODE_COOKIE" in core.SECRET_NAMES
 
 
 def test_dashboard_manifest_points_at_plugin_api():

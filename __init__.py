@@ -16,7 +16,7 @@ from pathlib import Path
 
 TOOLSET = "quota-sidebar"
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 
 SCHEMA = {
     "name": "quota_sidebar",
@@ -75,7 +75,12 @@ def _settings() -> dict:
         return {}
     entries = ((config.get("plugins") or {}).get("entries") or {}).get(PLUGIN_ID) or {}
     settings = entries.get("settings") if isinstance(entries, dict) else {}
-    return settings if isinstance(settings, dict) else {}
+    merged = dict(settings) if isinstance(settings, dict) else {}
+    try:
+        merged.update(_core().read_saved_settings())
+    except Exception:
+        pass
+    return merged
 
 
 def _secrets(core) -> dict[str, str]:

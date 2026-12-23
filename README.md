@@ -51,9 +51,9 @@ the Quota pane in the right sidebar. A provider the plugin does not monitor
 
 ## Getting credentials
 
-Credentials live in Hermes' `.env` through the settings form; nothing is pasted
-into `config.yaml`. Set them in **Settings → Plugins → Hermes Quota Sidebar**
-(or `hermes plugins config quota-sidebar` in a terminal).
+Credentials live in Hermes' `.env` through its secret scope; nothing is pasted
+into `config.yaml`. Set them in **Settings → Plugins → Hermes Quota Sidebar →
+Credentials** (or add the env var to `~/.hermes/.env` yourself).
 
 | Provider | What it needs | How to get it |
 |---|---|---|
@@ -105,9 +105,10 @@ The plugin's settings page has three sections:
   button. Values are written to Hermes' `.env` through its secret scope and are
   never shown again.
 
-The manifest still declares the same keys in `config_schema`, so the
-**Agent settings** schema form (when the desktop folds it under this entry)
-offers the same fields as a fallback.
+Preferences are stored in `settings.json` in the plugin's data dir (values
+still in `plugins.entries.quota-sidebar.settings` of `config.yaml` are read as
+a fallback). The manifest declares no `config_schema`, so the entry is a single
+page — no extra "Agent settings" sub-page.
 
 | Key | Type | Purpose |
 |---|---|---|
@@ -217,7 +218,7 @@ call, launches a browser, or runs a provider CLI.
 Layout:
 
 ```
-plugin.yaml                   manifest (tools, requires_auth, config_schema)
+plugin.yaml                   manifest (tools, requires_auth)
 __init__.py                   register(ctx) + quota_sidebar tool
 dashboard/plugin_api.py       FastAPI routes: /usage, /refresh, /health, /opendesign/connect/*
 dashboard/quota_providers.py  readers, safe fetch, cache monitor (loaded by path)

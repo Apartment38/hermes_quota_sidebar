@@ -31,7 +31,7 @@ import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'quota-sidebar'
-const VERSION = '0.6.1'
+const VERSION = '0.7.0'
 const QUERY_KEY = [ID, 'usage']
 const TICK_MS = 30000
 const POLL_MS = 60000
@@ -999,13 +999,19 @@ function PluginSettings({ ctx }) {
     setPrefsSaving(true)
     setPrefsNote(null)
     try {
-      const result = await host.request('plugins.manage', {
-        action: 'settings',
-        key: ID,
-        values
-      })
-      if (result && result.ok === false) throw new Error('settings write refused')
-      setPrefs(values)
+      const result = await ctx.rest('/settings', { method: 'POST', body: { values } })
+      if (!result || result.ok === false) throw new Error('settings write refused')
+      if (result.settings) {
+        const saved = result.settings
+        setPrefs({
+          refresh_seconds: Number(saved.refresh_seconds) || 300,
+          venice_rollover_day: Number(saved.venice_rollover_day) || 0,
+          opendesign_rollover_day: Number(saved.opendesign_rollover_day) || 0,
+          hidden_providers: Array.isArray(saved.hidden_providers) ? saved.hidden_providers.slice() : []
+        })
+      } else {
+        setPrefs(values)
+      }
       haptic('tap')
       setPrefsNote('Saved')
       client.invalidateQueries({ queryKey: [ID, 'settings'] })

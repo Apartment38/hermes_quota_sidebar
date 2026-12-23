@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 
 REFRESH_INTERVAL_S = 300
 MIN_REFRESH_INTERVAL_S = 60
@@ -1314,6 +1314,62 @@ def save_order(order) -> list[str]:
         json.dump({"order": clean}, handle)
     os.replace(tmp, path)
     return clean
+
+
+SETTINGS_FILENAME = "settings.json"
+SETTINGS_LIMITS = {
+    "refresh_seconds": (60, 3600, 300),
+    "venice_rollover_day": (0, 31, 0),
+    "opendesign_rollover_day": (0, 31, 0),
+}
+
+
+def settings_path() -> Path:
+    from plugins.plugin_storage import plugin_data_dir
+
+    return plugin_data_dir(PLUGIN_ID) / SETTINGS_FILENAME
+
+
+def _clean_settings(raw) -> dict:
+    """Validated preference values from *raw*: unknown keys and bad types dropped, numbers clamped."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for key, (low, high, _default) in SETTINGS_LIMITS.items():
+        if key not in raw:
+            continue
+        value = _int(raw.get(key))
+        if value is not None:
+            out[key] = max(low, min(high, value))
+    if "hidden_providers" in raw:
+        out["hidden_providers"] = _clean_order(raw.get("hidden_providers"))
+    return out
+
+
+def read_saved_settings() -> dict:
+    """The user's saved preferences (empty when never set)."""
+    try:
+        path = settings_path()
+        if path.stat().st_size > 16384:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # missing file, unreadable, bad JSON, or no storage dir
+        return {}
+    return _clean_settings(data)
+
+
+def save_settings(values) -> dict:
+    """Merge *values* over the saved preferences and persist them atomically."""
+    merged = read_saved_settings()
+    merged.update(_clean_settings(values))
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{SETTINGS_FILENAME}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(merged, handle)
+    os.replace(tmp, path)
+    return merged
 
 
 def order_providers(providers: list[dict], order: list[str] | None) -> list[dict]:

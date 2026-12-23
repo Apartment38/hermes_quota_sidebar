@@ -1,6 +1,6 @@
 [project]
 name = "quota-sidebar"
-version = "0.6.1"
+version = "0.7.0"
 description = "Hermes plugin: remaining AI quota and credits in a Desktop sidebar panel."
 requires-python = ">=3.11"
 license = { text = "MIT" }

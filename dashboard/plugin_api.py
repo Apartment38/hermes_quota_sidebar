@@ -61,7 +61,12 @@ def _settings() -> tuple[dict, dict]:
         config = {}
     entries = ((config.get("plugins") or {}).get("entries") or {}).get(_PLUGIN_ID) or {}
     settings = entries.get("settings") if isinstance(entries, dict) else {}
-    return (config if isinstance(config, dict) else {}), (settings if isinstance(settings, dict) else {})
+    merged = dict(settings) if isinstance(settings, dict) else {}
+    try:
+        merged.update(_core().read_saved_settings())
+    except Exception:
+        pass
+    return (config if isinstance(config, dict) else {}), merged
 
 
 def _interval(settings: dict) -> int:
@@ -378,20 +383,30 @@ def _refresh_live_secrets() -> None:
         pass
 
 
+def _settings_payload() -> dict[str, Any]:
+    _, settings = _settings()
+    return {
+        "refresh_seconds": _interval(settings),
+        "venice_rollover_day": _rollover_day(settings.get("venice_rollover_day")),
+        "opendesign_rollover_day": _rollover_day(settings.get("opendesign_rollover_day")),
+        "hidden_providers": sorted(_hidden(settings)),
+    }
+
+
 @router.get("/settings")
 def settings_state() -> dict[str, Any]:
     """Current preferences and which credentials are set (never the values)."""
-    _, settings = _settings()
-    return {
-        "ok": True,
-        "settings": {
-            "refresh_seconds": _interval(settings),
-            "venice_rollover_day": _rollover_day(settings.get("venice_rollover_day")),
-            "opendesign_rollover_day": _rollover_day(settings.get("opendesign_rollover_day")),
-            "hidden_providers": sorted(_hidden(settings)),
-        },
-        "secrets": _secrets_state(),
-    }
+    return {"ok": True, "settings": _settings_payload(), "secrets": _secrets_state()}
+
+
+@router.post("/settings")
+def set_settings(payload: dict = Body(...)) -> dict[str, Any]:
+    """Save the preferences chosen in the settings page (values are validated and clamped)."""
+    try:
+        _core().save_settings(payload.get("values"))
+    except OSError:
+        raise HTTPException(status_code=500, detail="could not save the settings") from None
+    return {"ok": True, "settings": _settings_payload()}
 
 
 @router.post("/settings/secrets")

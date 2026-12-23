@@ -449,3 +449,37 @@ def test_set_secrets_writes_and_clears_without_echoing_values(monkeypatch):
     # unknown keys and blank values are ignored
     module.set_secrets({"set": {"not_a_field": "x", "opencode_zen_api_key": "   "}})
     assert stored == {"QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY": "vela_ctrl_abc"}
+
+def test_save_settings_roundtrip_and_clamping(tmp_path, monkeypatch):
+    monkeypatch.setattr(up, "settings_path", lambda: tmp_path / "settings.json")
+    assert up.read_saved_settings() == {}
+    saved = up.save_settings({"refresh_seconds": 5, "venice_rollover_day": 99, "opendesign_rollover_day": "12", "hidden_providers": ["Nous", "nous", "../x"], "bogus": 1})
+    assert saved == {
+        "refresh_seconds": 60,
+        "venice_rollover_day": 31,
+        "opendesign_rollover_day": 12,
+        "hidden_providers": ["nous"],
+    }
+    assert up.read_saved_settings() == saved
+    # a later save merges instead of replacing untouched keys
+    assert up.save_settings({"refresh_seconds": 900})["venice_rollover_day"] == 31
+    assert up.save_settings("not-a-dict")["refresh_seconds"] == 900
+
+
+def test_settings_endpoints_save_and_return_preferences(monkeypatch, tmp_path):
+    module = _load_api_module()
+    core = module._core()
+    monkeypatch.setattr(core, "settings_path", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr(module, "_settings", lambda: ({}, core.read_saved_settings()))
+    stored = {}
+    _fake_hermes_modules(monkeypatch, stored)
+
+    result = module.set_settings({"values": {"refresh_seconds": 120, "venice_rollover_day": 15, "hidden_providers": ["nous"]}})
+    assert result["ok"] is True
+    assert result["settings"] == {
+        "refresh_seconds": 120,
+        "venice_rollover_day": 15,
+        "opendesign_rollover_day": 0,
+        "hidden_providers": ["nous"],
+    }
+    assert module.settings_state()["settings"] == result["settings"]
