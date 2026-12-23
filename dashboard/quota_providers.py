@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 
 REFRESH_INTERVAL_S = 300
 MIN_REFRESH_INTERVAL_S = 60
@@ -1160,6 +1160,18 @@ def _read_opencode_zen(secrets: Mapping[str, str], config: Mapping | None, optio
     return provider
 
 
+def _order_nous_balances(balances: list[dict]) -> list[dict]:
+    """Put Total usable first: it is the headline figure; the rest keep their order."""
+    if not isinstance(balances, list):
+        return balances
+    return sorted(
+        balances,
+        key=lambda item: 0
+        if isinstance(item, dict) and str(item.get("label") or "").strip().lower() == "total usable"
+        else 1,
+    )
+
+
 def _read_nous(secrets: Mapping[str, str], config: Mapping | None, options: Mapping | None = None) -> dict | None:
     try:
         from agent.account_usage import build_credits_view
@@ -1203,6 +1215,7 @@ def _read_nous(secrets: Mapping[str, str], config: Mapping | None, options: Mapp
     failure = getattr(view, "failure", None)
     if failure:
         provider["notes"].append(str(failure)[:200])
+    provider["balances"] = _order_nous_balances(provider["balances"])
     topup = getattr(view, "topup_url", None)
     provider["links"].append({"label": "Open Nous Portal", "url": topup if isinstance(topup, str) and topup.startswith("https://") else LINK_NOUS})
     return provider
@@ -1493,6 +1506,20 @@ def decorate(snapshot: dict | None, *, now: float, refreshing: bool, refresh_int
             "providers": [],
         }
     out = dict(snapshot)
+    providers = out.get("providers")
+    if isinstance(providers, list):
+        normalized = []
+        changed = False
+        for provider in providers:
+            if isinstance(provider, dict) and provider.get("id") == "nous":
+                balances = provider.get("balances") or []
+                ordered = _order_nous_balances(balances)
+                if ordered != balances:
+                    provider = {**provider, "balances": ordered}
+                    changed = True
+            normalized.append(provider)
+        if changed:
+            out["providers"] = normalized
     interval = int(out.get("refresh_interval") or refresh_interval)
     refreshed_ts = _parse_iso(out.get("refreshed_at"))
     age = int(max(0.0, now - refreshed_ts)) if refreshed_ts is not None else None

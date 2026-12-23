@@ -423,9 +423,31 @@ def test_nous_reader_parses_credit_lines(monkeypatch):
     assert provider["status"] == "ok"
     assert provider["plan"] == "Plus"
     labels = [b["label"] for b in provider["balances"]]
-    assert labels == ["Subscription credits", "Top-up credits", "Total usable", "Rollover"]
+    assert labels == ["Total usable", "Subscription credits", "Top-up credits", "Rollover"]
     assert provider["resets"][0]["reset_at"] == "2027-01-20T18:31:48Z"
     assert provider["links"][0]["url"].endswith("topup=open")
+
+
+def test_decorate_puts_nous_total_usable_first_in_cached_snapshot():
+    snapshot = {
+        "refreshed_at": "2026-12-23T05:00:00Z",
+        "refresh_interval": 300,
+        "providers": [
+            {
+                "id": "nous",
+                "balances": [
+                    {"label": "Subscription credits", "value": 25.4, "unit": "USD"},
+                    {"label": "Top-up credits", "value": 5.32, "unit": "USD"},
+                    {"label": "Total usable", "value": 30.72, "unit": "USD"},
+                ],
+            }
+        ],
+    }
+    decorated = up.decorate(snapshot, now=1000.0, refreshing=False, refresh_interval=300)
+    labels = [b["label"] for b in decorated["providers"][0]["balances"]]
+    assert labels == ["Total usable", "Subscription credits", "Top-up credits"]
+    # The caller's snapshot is not mutated.
+    assert [b["label"] for b in snapshot["providers"][0]["balances"]][0] == "Subscription credits"
 
 
 def test_nous_reader_needs_setup_when_referenced_but_signed_out(monkeypatch):
