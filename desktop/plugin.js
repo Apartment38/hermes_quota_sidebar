@@ -31,7 +31,7 @@ import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'quota-sidebar'
-const VERSION = '0.5.0'
+const VERSION = '0.6.0'
 const QUERY_KEY = [ID, 'usage']
 const TICK_MS = 30000
 const POLL_MS = 60000
@@ -845,21 +845,86 @@ function QuotaChip({ ctx }) {
   })
 }
 
-/** Settings ▸ Plugins ▸ Hermes Quota Sidebar: reorder the detected providers. */
-function OrderSettings({ ctx }) {
+/** Settings ▸ Plugins ▸ Hermes Quota Sidebar: provider order, preferences, credentials. */
+function NumberField({ label, hint, value, min, max, onChange, disabled }) {
+  return jsxs('label', {
+    style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 },
+    children: [
+      jsx('span', { style: { fontSize: '0.78rem', color: PRIMARY }, children: label }),
+      hint ? jsx('span', { style: { fontSize: '0.66rem', color: MUTED }, children: hint }) : null,
+      jsx('input', {
+        type: 'number',
+        min,
+        max,
+        step: 1,
+        disabled: Boolean(disabled),
+        value: value === null || value === undefined ? '' : String(value),
+        onChange: event => onChange(event.target.value),
+        style: {
+          height: 28,
+          width: 110,
+          marginTop: 2,
+          borderRadius: 4,
+          border: '1px solid var(--ui-stroke-tertiary)',
+          background: 'transparent',
+          color: PRIMARY,
+          padding: '0 6px',
+          fontSize: '0.8rem',
+          fontVariantNumeric: 'tabular-nums'
+        }
+      })
+    ]
+  })
+}
+
+function SectionTitle({ title, note }) {
+  return jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 }, children: [
+    jsx('span', { style: { fontSize: '0.9rem', fontWeight: 600, color: PRIMARY }, children: title }),
+    note ? jsx('span', { style: { fontSize: '0.72rem', color: SECONDARY }, children: note }) : null
+  ] })
+}
+
+function PluginSettings({ ctx }) {
   const client = useQueryClient()
   const usage = useQuery({
     queryKey: [ID, 'order-editor'],
     queryFn: () => ctx.rest('/usage?include_hidden=1'),
     staleTime: 15000
   })
+  const config = useQuery({
+    queryKey: [ID, 'settings'],
+    queryFn: () => ctx.rest('/settings'),
+    staleTime: 5000
+  })
+
   const [order, setOrder] = useState(null)
   const [selected, setSelected] = useState(null)
   const [dragId, setDragId] = useState(null)
   const [dropTarget, setDropTarget] = useState(null)
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
-  const [error, setError] = useState(null)
+  const [orderSaving, setOrderSaving] = useState(false)
+  const [orderNote, setOrderNote] = useState(null)
+
+  const [prefsState, setPrefs] = useState(null)
+  const [prefsSaving, setPrefsSaving] = useState(false)
+  const [prefsNote, setPrefsNote] = useState(null)
+
+  const [secretInputs, setSecretInputs] = useState({})
+  const [secretsSaving, setSecretsSaving] = useState(false)
+  const [secretsNote, setSecretsNote] = useState(null)
+
+  const configData = config.data
+  const storedSettings = (configData && configData.settings) || null
+  // Until the user edits a field, the form mirrors the saved settings.
+  const prefs =
+    prefsState ||
+    (storedSettings
+      ? {
+          refresh_seconds: Number(storedSettings.refresh_seconds) || 300,
+          venice_rollover_day: Number(storedSettings.venice_rollover_day) || 0,
+          opendesign_rollover_day: Number(storedSettings.opendesign_rollover_day) || 0,
+          hidden_providers: Array.isArray(storedSettings.hidden_providers) ? storedSettings.hidden_providers.slice() : []
+        }
+      : null)
 
   const data = usage.data
   const providers = (data && Array.isArray(data.providers) && data.providers) || []
@@ -876,24 +941,24 @@ function OrderSettings({ ctx }) {
   for (const provider of providers) {
     if (!seen.has(provider.id)) rows.push(provider)
   }
+  const hiddenSet = new Set((prefs && prefs.hidden_providers) || [])
 
-  const commit = async nextIds => {
+  const commitOrder = async nextIds => {
     setOrder(nextIds)
-    setSaving(true)
-    setSaved(false)
-    setError(null)
+    setOrderSaving(true)
+    setOrderNote(null)
     try {
       const result = await ctx.rest('/order', { method: 'POST', body: { order: nextIds } })
       if (!result || result.ok === false) throw new Error('order write refused')
       if (Array.isArray(result.order)) setOrder(result.order)
       haptic('tap')
-      setSaved(true)
+      setOrderNote('Saved — the Quota pane and the status bar chip follow this order.')
       client.invalidateQueries({ queryKey: QUERY_KEY })
       client.invalidateQueries({ queryKey: [ID, 'order-editor'] })
     } catch (err) {
-      setError('Could not save the provider order. Try again.')
+      setOrderNote('Could not save the provider order. Try again.')
     } finally {
-      setSaving(false)
+      setOrderSaving(false)
     }
   }
 
@@ -904,7 +969,7 @@ function OrderSettings({ ctx }) {
     if (from < 0 || to < 0 || to >= ids.length) return
     ;[ids[from], ids[to]] = [ids[to], ids[from]]
     setSelected(id)
-    void commit(ids)
+    void commitOrder(ids)
   }
 
   const dropOn = targetId => {
@@ -917,10 +982,90 @@ function OrderSettings({ ctx }) {
     if (at < 0) return
     ids.splice(at, 0, dragged)
     setSelected(dragged)
-    void commit(ids)
+    void commitOrder(ids)
   }
 
   const selectedIndex = selected ? rows.findIndex(provider => provider.id === selected) : -1
+
+  const savePrefs = async () => {
+    if (!prefs) return
+    const values = {
+      refresh_seconds: Math.max(60, Math.min(3600, Math.round(Number(prefs.refresh_seconds) || 300))),
+      venice_rollover_day: Math.max(0, Math.min(31, Math.round(Number(prefs.venice_rollover_day) || 0))),
+      opendesign_rollover_day: Math.max(0, Math.min(31, Math.round(Number(prefs.opendesign_rollover_day) || 0))),
+      hidden_providers: prefs.hidden_providers
+    }
+    setPrefsSaving(true)
+    setPrefsNote(null)
+    try {
+      const result = await host.request('plugins.manage', {
+        action: 'settings',
+        key: ID,
+        values
+      })
+      if (result && result.ok === false) throw new Error('settings write refused')
+      setPrefs(values)
+      haptic('tap')
+      setPrefsNote('Saved')
+      client.invalidateQueries({ queryKey: [ID, 'settings'] })
+      client.invalidateQueries({ queryKey: QUERY_KEY })
+      client.invalidateQueries({ queryKey: [ID, 'order-editor'] })
+    } catch (err) {
+      setPrefsNote('Could not save these settings.')
+    } finally {
+      setPrefsSaving(false)
+    }
+  }
+
+  const toggleHidden = id => {
+    if (!prefs) return
+    const next = prefs.hidden_providers.includes(id)
+      ? prefs.hidden_providers.filter(item => item !== id)
+      : [...prefs.hidden_providers, id]
+    setPrefs({ ...prefs, hidden_providers: next })
+  }
+
+  const saveSecrets = async () => {
+    const set = {}
+    for (const [key, value] of Object.entries(secretInputs)) {
+      if (typeof value === 'string' && value.trim()) set[key] = value.trim()
+    }
+    if (!Object.keys(set).length) {
+      setSecretsNote('Paste a value first.')
+      return
+    }
+    setSecretsSaving(true)
+    setSecretsNote(null)
+    try {
+      const result = await ctx.rest('/settings/secrets', { method: 'POST', body: { set } })
+      if (!result || !result.ok) throw new Error('secret write refused')
+      setSecretInputs({})
+      haptic('tap')
+      setSecretsNote('Saved — the panel refreshes with the new credentials.')
+      client.invalidateQueries({ queryKey: [ID, 'settings'] })
+      client.invalidateQueries({ queryKey: QUERY_KEY })
+    } catch (err) {
+      setSecretsNote('Could not save the credentials.')
+    } finally {
+      setSecretsSaving(false)
+    }
+  }
+
+  const clearSecret = async key => {
+    setSecretsSaving(true)
+    setSecretsNote(null)
+    try {
+      const result = await ctx.rest('/settings/secrets', { method: 'POST', body: { clear: [key] } })
+      if (!result || !result.ok) throw new Error('secret clear refused')
+      setSecretsNote('Cleared.')
+      client.invalidateQueries({ queryKey: [ID, 'settings'] })
+      client.invalidateQueries({ queryKey: QUERY_KEY })
+    } catch (err) {
+      setSecretsNote('Could not clear the credential.')
+    } finally {
+      setSecretsSaving(false)
+    }
+  }
 
   if (usage.isLoading && !data) {
     return jsxs('div', {
@@ -935,133 +1080,265 @@ function OrderSettings({ ctx }) {
     })
   }
 
-  const note = saving
-    ? 'Saving…'
-    : error
-      ? error
-      : saved
-        ? 'Saved — the Quota pane and the status bar chip follow this order.'
-        : 'Drag a row, or select one and use the buttons. The order also applies to the Quota pane and the status bar chip.'
+  const secrets = (configData && Array.isArray(configData.secrets) && configData.secrets) || []
+  const orderNoteText =
+    orderNote ||
+    'Drag a row, or select one and use the buttons. The order also applies to the Quota pane and the status bar chip.'
 
-  return jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 560 }, children: [
-    jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 }, children: [
-      jsx('span', { style: { fontSize: '0.9rem', fontWeight: 600, color: PRIMARY }, children: 'Provider order' }),
-      jsx('span', { style: { fontSize: '0.75rem', color: SECONDARY }, children: note })
-    ] }),
-    rows.length
-      ? jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 }, children: [
-          jsxs('div', { style: { display: 'flex', gap: 6, alignItems: 'center' }, children: [
-            jsx(Button, {
-              variant: 'secondary',
-              size: 'xs',
-              disabled: selectedIndex <= 0 || saving,
-              onClick: () => move(selected, -1),
-              children: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 3 }, children: [
-                jsx(icons.ChevronUp, { size: 12, 'aria-hidden': true }),
-                'Move up'
-              ] })
-            }),
-            jsx(Button, {
-              variant: 'secondary',
-              size: 'xs',
-              disabled: selectedIndex < 0 || selectedIndex >= rows.length - 1 || saving,
-              onClick: () => move(selected, 1),
-              children: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 3 }, children: [
-                jsx(icons.ChevronDown, { size: 12, 'aria-hidden': true }),
-                'Move down'
-              ] })
-            }),
-            jsx('span', { style: { fontSize: '0.7rem', color: MUTED }, children: selected ? '' : 'Select a provider first' })
-          ] }),
-          jsx('div', {
-            style: {
-              display: 'flex',
-              flexDirection: 'column',
-              borderRadius: 6,
-              border: DIVIDER,
-              overflow: 'hidden'
-            },
-            children: rows.map((provider, index) => {
-              const isSelected = provider.id === selected
-              const isDrop = provider.id === dropTarget
-              return jsxs('div', {
-                draggable: true,
-                onDragStart: event => {
-                  setDragId(provider.id)
-                  try {
-                    event.dataTransfer.setData('text/plain', provider.id)
-                    event.dataTransfer.effectAllowed = 'move'
-                  } catch (err) {
-                    /* some engines restrict dataTransfer */
-                  }
-                },
-                onDragEnd: () => {
-                  setDragId(null)
-                  setDropTarget(null)
-                },
-                onDragOver: event => {
-                  if (!dragId || dragId === provider.id) return
-                  event.preventDefault()
-                  try {
-                    event.dataTransfer.dropEffect = 'move'
-                  } catch (err) {
-                    /* ignore */
-                  }
-                  if (dropTarget !== provider.id) setDropTarget(provider.id)
-                },
-                onDrop: event => {
-                  event.preventDefault()
-                  dropOn(provider.id)
-                },
-                onClick: () => setSelected(provider.id),
-                role: 'button',
-                tabIndex: 0,
-                'aria-pressed': isSelected,
-                'aria-label': `${provider.name}, position ${index + 1} of ${rows.length}. ${isSelected ? 'Selected.' : 'Select to move.'}`,
-                style: {
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '7px 10px',
-                  cursor: 'grab',
-                  background: isDrop ? TINT : isSelected ? TINT : 'transparent',
-                  borderTop: index === 0 ? 'none' : DIVIDER,
-                  outline: isDrop ? `1px dashed ${ACCENT}` : 'none',
-                  outlineOffset: -1,
-                  opacity: dragId === provider.id ? 0.5 : 1,
-                  userSelect: 'none'
-                },
-                children: [
-                  jsx(icons.MoreVertical, { size: 13, 'aria-hidden': true, style: { color: MUTED } }),
-                  jsx('span', {
-                    style: {
-                      flex: '1 1 auto',
-                      minWidth: 0,
-                      fontSize: '0.8rem',
-                      color: PRIMARY,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap'
-                    },
-                    children: provider.name
-                  }),
-                  provider.plan ? jsx(Badge, { variant: 'muted', size: 'xs', children: provider.plan }) : null,
-                  (Array.isArray(data && data.hidden) ? data.hidden : []).includes(provider.id)
-                    ? jsx(Badge, { variant: 'muted', size: 'xs', children: 'hidden' })
-                    : null,
-                  jsx('span', {
-                    style: { fontSize: '0.68rem', color: MUTED, fontVariantNumeric: 'tabular-nums' },
-                    children: `#${index + 1}`
-                  })
-                ]
-              }, provider.id)
+  return jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 600 }, children: [
+    // ---- Provider order ---------------------------------------------------
+    jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 }, children: [
+      jsx(SectionTitle, { title: 'Provider order', note: orderNoteText }),
+      rows.length
+        ? jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 }, children: [
+            jsxs('div', { style: { display: 'flex', gap: 6, alignItems: 'center' }, children: [
+              jsx(Button, {
+                variant: 'secondary',
+                size: 'xs',
+                disabled: selectedIndex <= 0 || orderSaving,
+                onClick: () => move(selected, -1),
+                children: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 3 }, children: [
+                  jsx(icons.ChevronUp, { size: 12, 'aria-hidden': true }),
+                  'Move up'
+                ] })
+              }),
+              jsx(Button, {
+                variant: 'secondary',
+                size: 'xs',
+                disabled: selectedIndex < 0 || selectedIndex >= rows.length - 1 || orderSaving,
+                onClick: () => move(selected, 1),
+                children: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 3 }, children: [
+                  jsx(icons.ChevronDown, { size: 12, 'aria-hidden': true }),
+                  'Move down'
+                ] })
+              }),
+              jsx('span', { style: { fontSize: '0.7rem', color: MUTED }, children: selected ? '' : 'Select a provider first' })
+            ] }),
+            jsx('div', {
+              style: { display: 'flex', flexDirection: 'column', borderRadius: 6, border: DIVIDER, overflow: 'hidden' },
+              children: rows.map((provider, index) => {
+                const isSelected = provider.id === selected
+                const isDrop = provider.id === dropTarget
+                return jsxs('div', {
+                  draggable: true,
+                  onDragStart: event => {
+                    setDragId(provider.id)
+                    try {
+                      event.dataTransfer.setData('text/plain', provider.id)
+                      event.dataTransfer.effectAllowed = 'move'
+                    } catch (err) {
+                      /* some engines restrict dataTransfer */
+                    }
+                  },
+                  onDragEnd: () => {
+                    setDragId(null)
+                    setDropTarget(null)
+                  },
+                  onDragOver: event => {
+                    if (!dragId || dragId === provider.id) return
+                    event.preventDefault()
+                    try {
+                      event.dataTransfer.dropEffect = 'move'
+                    } catch (err) {
+                      /* ignore */
+                    }
+                    if (dropTarget !== provider.id) setDropTarget(provider.id)
+                  },
+                  onDrop: event => {
+                    event.preventDefault()
+                    dropOn(provider.id)
+                  },
+                  onClick: () => setSelected(provider.id),
+                  role: 'button',
+                  tabIndex: 0,
+                  'aria-pressed': isSelected,
+                  'aria-label': `${provider.name}, position ${index + 1} of ${rows.length}. ${isSelected ? 'Selected.' : 'Select to move.'}`,
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '7px 10px',
+                    cursor: 'grab',
+                    background: isDrop || isSelected ? TINT : 'transparent',
+                    borderTop: index === 0 ? 'none' : DIVIDER,
+                    outline: isDrop ? `1px dashed ${ACCENT}` : 'none',
+                    outlineOffset: -1,
+                    opacity: dragId === provider.id ? 0.5 : 1,
+                    userSelect: 'none'
+                  },
+                  children: [
+                    jsx(icons.MoreVertical, { size: 13, 'aria-hidden': true, style: { color: MUTED } }),
+                    jsx('span', {
+                      style: {
+                        flex: '1 1 auto',
+                        minWidth: 0,
+                        fontSize: '0.8rem',
+                        color: PRIMARY,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap'
+                      },
+                      children: provider.name
+                    }),
+                    provider.plan ? jsx(Badge, { variant: 'muted', size: 'xs', children: provider.plan }) : null,
+                    hiddenSet.has(provider.id) ? jsx(Badge, { variant: 'muted', size: 'xs', children: 'hidden' }) : null,
+                    jsx('span', {
+                      style: { fontSize: '0.68rem', color: MUTED, fontVariantNumeric: 'tabular-nums' },
+                      children: `#${index + 1}`
+                    })
+                  ]
+                }, provider.id)
+              })
             })
+          ] })
+        : jsx('div', {
+            style: { fontSize: '0.8rem', color: MUTED },
+            children: 'No providers detected yet. Configure a provider in Hermes, then come back.'
           })
-        ] })
-      : jsx('div', {
-          style: { fontSize: '0.8rem', color: MUTED },
-          children: 'No providers detected yet. Configure a provider in Hermes, then come back.'
-        })
+    ] }),
+
+    // ---- Preferences ------------------------------------------------------
+    jsxs('div', {
+      style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 14, borderTop: DIVIDER },
+      children: [
+        jsx(SectionTitle, { title: 'Preferences', note: prefsNote || 'Applied to the background refresh and the rollover rows.' }),
+        prefs
+          ? jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 }, children: [
+              jsxs('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap' }, children: [
+                jsx(NumberField, {
+                  label: 'Refresh interval (s)',
+                  hint: '60–3600',
+                  value: prefs.refresh_seconds,
+                  min: 60,
+                  max: 3600,
+                  disabled: prefsSaving,
+                  onChange: value => setPrefs({ ...prefs, refresh_seconds: value })
+                }),
+                jsx(NumberField, {
+                  label: 'Venice rollover day',
+                  hint: '1–31 (UTC), 0 = off',
+                  value: prefs.venice_rollover_day,
+                  min: 0,
+                  max: 31,
+                  disabled: prefsSaving,
+                  onChange: value => setPrefs({ ...prefs, venice_rollover_day: value })
+                }),
+                jsx(NumberField, {
+                  label: 'OpenDesign rollover day',
+                  hint: '1–31 (UTC), 0 = off',
+                  value: prefs.opendesign_rollover_day,
+                  min: 0,
+                  max: 31,
+                  disabled: prefsSaving,
+                  onChange: value => setPrefs({ ...prefs, opendesign_rollover_day: value })
+                })
+              ] }),
+              jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 }, children: [
+                jsx('span', { style: { fontSize: '0.78rem', color: PRIMARY }, children: 'Hidden providers' }),
+                jsx('span', { style: { fontSize: '0.66rem', color: MUTED }, children: 'Ticked providers stay out of the Quota pane and the status bar chip.' }),
+                rows.length
+                  ? jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 2 }, children: rows.map(provider =>
+                      jsxs('label', {
+                        style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.76rem', color: SECONDARY, cursor: 'pointer' },
+                        children: [
+                          jsx('input', {
+                            type: 'checkbox',
+                            checked: hiddenSet.has(provider.id),
+                            disabled: prefsSaving,
+                            onChange: () => toggleHidden(provider.id)
+                          }),
+                          jsx('span', { children: provider.name })
+                        ]
+                      }, `hide-${provider.id}`)
+                    ) })
+                  : null
+              ] }),
+              jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8 }, children: [
+                jsx(Button, {
+                  variant: 'secondary',
+                  size: 'xs',
+                  disabled: prefsSaving,
+                  onClick: () => void savePrefs(),
+                  children: prefsSaving ? 'Saving…' : 'Save preferences'
+                }),
+                prefsNote ? jsx('span', { style: { fontSize: '0.68rem', color: MUTED }, children: prefsNote }) : null
+              ] })
+            ] })
+          : jsxs('div', {
+              style: { display: 'flex', alignItems: 'center', gap: 8, color: MUTED, fontSize: '0.76rem' },
+              children: [jsx(GlyphSpinner, { ariaLabel: 'Loading settings' }), 'Loading settings…']
+            })
+      ]
+    }),
+
+    // ---- Credentials ------------------------------------------------------
+    jsxs('div', {
+      style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 14, borderTop: DIVIDER },
+      children: [
+        jsx(SectionTitle, {
+          title: 'Credentials',
+          note: secretsNote || 'Stored in Hermes’ .env through its secret scope; values are never shown again.'
+        }),
+        secrets.length
+          ? jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 }, children: [
+              ...secrets.map(field => {
+                const hasValue = Boolean(field.has_value)
+                return jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 }, children: [
+                  jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }, children: [
+                    jsx('span', { style: { fontSize: '0.78rem', color: PRIMARY }, children: field.label }),
+                    jsx(Badge, { variant: hasValue ? 'ok' : 'muted', size: 'xs', children: hasValue ? 'set' : 'not set' }),
+                    hasValue
+                      ? jsx(Button, {
+                          variant: 'ghost',
+                          size: 'xs',
+                          disabled: secretsSaving,
+                          onClick: () => void clearSecret(field.key),
+                          children: 'Clear'
+                        })
+                      : null
+                  ] }),
+                  field.description
+                    ? jsx('span', { style: { fontSize: '0.66rem', color: MUTED }, children: field.description })
+                    : null,
+                  jsx('input', {
+                    type: 'password',
+                    autoComplete: 'off',
+                    spellCheck: false,
+                    disabled: secretsSaving,
+                    placeholder: hasValue ? 'Replace…' : 'Paste…',
+                    value: secretInputs[field.key] || '',
+                    onChange: event => setSecretInputs({ ...secretInputs, [field.key]: event.target.value }),
+                    style: {
+                      height: 28,
+                      width: '100%',
+                      maxWidth: 420,
+                      borderRadius: 4,
+                      border: '1px solid var(--ui-stroke-tertiary)',
+                      background: 'transparent',
+                      color: PRIMARY,
+                      padding: '0 6px',
+                      fontSize: '0.76rem'
+                    }
+                  })
+                ] }, field.key)
+              }),
+              jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8 }, children: [
+                jsx(Button, {
+                  variant: 'secondary',
+                  size: 'xs',
+                  disabled: secretsSaving,
+                  onClick: () => void saveSecrets(),
+                  children: secretsSaving ? 'Saving…' : 'Save credentials'
+                }),
+                secretsNote ? jsx('span', { style: { fontSize: '0.68rem', color: MUTED }, children: secretsNote }) : null
+              ] })
+            ] })
+          : jsxs('div', {
+              style: { display: 'flex', alignItems: 'center', gap: 8, color: MUTED, fontSize: '0.76rem' },
+              children: [jsx(GlyphSpinner, { ariaLabel: 'Loading credentials' }), 'Loading credentials…']
+            })
+      ]
+    })
   ] })
 }
 
@@ -1092,7 +1369,7 @@ export default {
         title: 'Hermes Quota Sidebar',
         icon: 'credit-card',
         order: 60,
-        render: () => jsx(OrderSettings, { ctx })
+        render: () => jsx(PluginSettings, { ctx })
       })
     }
   }

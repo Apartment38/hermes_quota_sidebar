@@ -292,3 +292,148 @@ def opendesign_connect_cancel(device_id: str = Query("", max_length=200)) -> dic
     with _LOCK:
         _OD_PENDING.pop(device_id, None)
     return {"ok": True}
+
+# --------------------------------------------------------------------------- #
+# Settings page: preferences snapshot + credential writes
+# --------------------------------------------------------------------------- #
+
+_SECRET_FIELDS = (
+    {
+        "key": "opendesign_control_key",
+        "env": "QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY",
+        "label": "OpenDesign control key",
+        "description": "vela_ctrl_… — filled by Connect OpenDesign, or paste one from the OpenDesign desktop app sign-in.",
+    },
+    {
+        "key": "opendesign_cookie",
+        "env": "QUOTA_SIDEBAR_OPENDESIGN_COOKIE",
+        "label": "OpenDesign console cookie",
+        "description": "Alternative to the control key: the cookie: header from a signed-in open-design.ai/cloud dashboard request to amr-api.open-design.ai.",
+    },
+    {
+        "key": "opencode_console_cookie",
+        "env": "QUOTA_SIDEBAR_OPENCODE_COOKIE",
+        "label": "OpenCode console cookie",
+        "description": "The cookie: header (__Host-console_session=…) from a signed-in opencode.ai/console request.",
+    },
+    {
+        "key": "venice_api_key",
+        "env": "VENICE_API_KEY",
+        "label": "Venice API key",
+        "description": "From venice.ai/settings/api. Shared with Hermes' Venice provider.",
+    },
+    {
+        "key": "opencode_go_api_key",
+        "env": "OPENCODE_GO_API_KEY",
+        "label": "OpenCode Go API key",
+        "description": "From the OpenCode console Go subscription. Shared with Hermes' OpenCode Go provider.",
+    },
+    {
+        "key": "opencode_zen_api_key",
+        "env": "OPENCODE_ZEN_API_KEY",
+        "label": "OpenCode Zen API key",
+        "description": "Presence shows the OpenCode Zen card (its balance still needs the console cookie).",
+    },
+)
+
+
+def _has_secret(env: str) -> bool:
+    try:
+        from agent.secret_scope import get_secret
+
+        value = get_secret(env)
+        if isinstance(value, str) and value.strip():
+            return True
+    except Exception:
+        pass
+    try:
+        from hermes_cli.config import get_env_value
+
+        value = get_env_value(env)
+        return isinstance(value, str) and bool(value.strip())
+    except Exception:
+        return False
+
+
+def _secrets_state() -> list[dict]:
+    return [
+        {
+            "key": field["key"],
+            "env": field["env"],
+            "label": field["label"],
+            "description": field["description"],
+            "has_value": _has_secret(field["env"]),
+        }
+        for field in _SECRET_FIELDS
+    ]
+
+
+def _refresh_live_secrets() -> None:
+    try:
+        from hermes_constants import get_hermes_home
+        from agent.secret_scope import refresh_installed_secret_scope
+
+        refresh_installed_secret_scope(Path(get_hermes_home()))
+    except Exception:
+        pass
+
+
+@router.get("/settings")
+def settings_state() -> dict[str, Any]:
+    """Current preferences and which credentials are set (never the values)."""
+    _, settings = _settings()
+    return {
+        "ok": True,
+        "settings": {
+            "refresh_seconds": _interval(settings),
+            "venice_rollover_day": _rollover_day(settings.get("venice_rollover_day")),
+            "opendesign_rollover_day": _rollover_day(settings.get("opendesign_rollover_day")),
+            "hidden_providers": sorted(_hidden(settings)),
+        },
+        "secrets": _secrets_state(),
+    }
+
+
+@router.post("/settings/secrets")
+def set_secrets(payload: dict = Body(...)) -> dict[str, Any]:
+    """Write or clear plugin credentials in Hermes' .env (values never come back)."""
+    by_key = {field["key"]: field for field in _SECRET_FIELDS}
+    to_set = payload.get("set") if isinstance(payload.get("set"), dict) else {}
+    to_clear = payload.get("clear") if isinstance(payload.get("clear"), list) else []
+    try:
+        from hermes_cli.config import remove_env_value, require_env_writable, save_env_value
+    except Exception:
+        raise HTTPException(status_code=503, detail="Hermes config writer unavailable") from None
+
+    changed = False
+    for key, value in to_set.items():
+        field = by_key.get(str(key))
+        if field is None or not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not text or len(text) > 8192:
+            continue
+        try:
+            require_env_writable(field["env"], "set")
+            save_env_value(field["env"], text)
+        except Exception:
+            raise HTTPException(status_code=400, detail=f"could not store the {field['label']}") from None
+        changed = True
+    for key in to_clear:
+        field = by_key.get(str(key))
+        if field is None:
+            continue
+        try:
+            require_env_writable(field["env"], "remove")
+            remove_env_value(field["env"])
+        except Exception:
+            raise HTTPException(status_code=400, detail=f"could not clear the {field['label']}") from None
+        changed = True
+
+    if changed:
+        _refresh_live_secrets()
+        try:
+            _snapshot(force=True, wait=0.0)
+        except Exception:
+            pass
+    return {"ok": True, "secrets": _secrets_state()}

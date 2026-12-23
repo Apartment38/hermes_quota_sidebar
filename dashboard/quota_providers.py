@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 REFRESH_INTERVAL_S = 300
 MIN_REFRESH_INTERVAL_S = 60
@@ -682,6 +682,9 @@ def _read_antigravity(secrets: Mapping[str, str], config: Mapping | None, option
 
     provider = _provider("google-antigravity", "Google One AI", "Antigravity", source="agy usage --json")
     window_names = {"5h": "5-hour", "weekly": "Weekly"}
+    five_hour: list[dict] = []
+    weekly: list[dict] = []
+    other: list[dict] = []
     for group in groups:
         if not isinstance(group, dict):
             continue
@@ -695,7 +698,15 @@ def _read_antigravity(secrets: Mapping[str, str], config: Mapping | None, option
             used = (1.0 - max(0.0, min(1.0, fraction))) * 100.0
             kind = str(bucket.get("window") or "")
             label = f"{group_name} · {window_names.get(kind, kind or 'Limit')}"
-            provider["windows"].append(_window(label, used, bucket.get("reset_time")))
+            window = _window(label, used, bucket.get("reset_time"))
+            # 5-hour meters sit above the weekly meters, each group in its own order.
+            if kind == "5h":
+                five_hour.append(window)
+            elif kind == "weekly":
+                weekly.append(window)
+            else:
+                other.append(window)
+    provider["windows"] = five_hour + weekly + other
     if not provider["windows"]:
         provider["notes"].append("agy usage returned no quota windows.")
     provider["links"].append({"label": "Open Google One AI", "url": LINK_GOOGLE_ONE})

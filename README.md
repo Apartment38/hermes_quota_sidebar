@@ -16,7 +16,7 @@ percentage window) and is never combined with another provider.
 | Card | Read path | What you get |
 |---|---|---|
 | **ChatGPT · Codex** | Hermes `agent.account_usage.fetch_account_usage("openai-codex", read_only=True)` | Plan, 5-hour + weekly windows, reset times, credits balance, **banked reset credits** (manual resets) |
-| **Google One AI** (Antigravity) | Local `agy usage --json` (official CLI subcommand) | 5-hour and weekly remaining % per model group, reset times |
+| **Google One AI** (Antigravity) | Local `agy usage --json` (official CLI subcommand) | 5-hour and weekly remaining % per model group (5-hour meters listed first), reset times |
 | **Venice AI** | `GET https://api.venice.ai/api/v1/api_keys/rate_limits` with `VENICE_API_KEY` | USD / DIEM balances, tier, DIEM epoch reset, key expiry, **monthly renewal** (from `venice_rollover_day`), **renewal events** (balance increases, epoch and monthly rollovers between refreshes) |
 | **OpenDesign** | Control key (from the **Connect OpenDesign** button or pasted) → `/billing/preflight` + `/wallet/balance`; console cookie → `/billing/coding-plan-usage` + `/wallet/balance` | 5-hour and weekly Coding Plan windows, reset times, plan tier, wallet balance, **monthly renewal** (from `opendesign_rollover_day`), Reset Cards (when returned) |
 | **OpenRouter** | Hermes `fetch_account_usage("openrouter")` | Key spend limit window, credits balance, usage summary, reset cadence |
@@ -91,13 +91,23 @@ Review). If it is not visible: ⌘K → **Reload desktop plugins**, or
 
 ## Settings (Settings → Plugins → Hermes Quota Sidebar)
 
-The entry's landing page is the **Provider order** editor: the providers the
-plugin detected (hidden ones included, marked `hidden`) are listed and can be
-reordered by dragging a row or by selecting one and pressing **Move up** /
-**Move down**. The order is saved to `order.json` in the plugin's data dir and
-applies to the Quota pane, the status bar chip and the `quota_sidebar` tool.
-Credentials and the other settings live in the **Agent settings** sub-page
-(the schema form).
+The plugin's settings page has three sections:
+
+- **Provider order** — the providers the plugin detected (hidden ones included,
+  marked `hidden`) are listed; reorder them by dragging a row or by selecting
+  one and pressing **Move up** / **Move down**. The order is saved to
+  `order.json` in the plugin's data dir and applies to the Quota pane, the
+  status bar chip and the `quota_sidebar` tool.
+- **Preferences** — refresh interval, the Venice and OpenDesign monthly
+  rollover days, and which providers to hide (checkboxes).
+- **Credentials** — every key/cookie the plugin can use, each showing `set` /
+  `not set`, with a paste field, **Clear**, and one **Save credentials**
+  button. Values are written to Hermes' `.env` through its secret scope and are
+  never shown again.
+
+The manifest still declares the same keys in `config_schema`, so the
+**Agent settings** schema form (when the desktop folds it under this entry)
+offers the same fields as a fallback.
 
 | Key | Type | Purpose |
 |---|---|---|
@@ -176,7 +186,8 @@ in the background when stale; `op=refresh` asks for a fresh read; optional
 - **Codex** shows the ChatGPT-backed Codex subscription quota, not an
   OpenAI API-platform balance.
 - **Google One AI / Antigravity** needs the `agy` CLI on `PATH`, signed in
-  (`agy login`). There is no web usage page for this subscription; the card
+  (`agy login`). Its 5-hour meters are listed above the weekly meters for each
+  model group. There is no web usage page for this subscription; the card
   links to the Google One AI plan page.
 - **Venice AI** reports the DIEM epoch reset and key expiry itself; the monthly
   subscription renewal date is not exposed by the key endpoint, so set

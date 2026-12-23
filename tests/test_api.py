@@ -377,3 +377,75 @@ def test_order_falls_back_to_the_legacy_setting(monkeypatch, tmp_path):
     core = module._core()
     monkeypatch.setattr(core, "order_path", lambda: tmp_path / "missing.json")
     assert module._order({"provider_order": [" venice ", "", "nous"]}) == ["venice", "nous"]
+
+def _fake_hermes_modules(monkeypatch, stored):
+    import sys
+    import types
+
+    fake_config = types.ModuleType("hermes_cli.config")
+    fake_config.require_env_writable = lambda key, action: None
+    fake_config.save_env_value = lambda key, value: stored.__setitem__(key, value)
+    fake_config.remove_env_value = lambda key: stored.pop(key, None) is not None
+    fake_config.get_env_value = lambda key: stored.get(key)
+    fake_config.load_config_readonly = lambda: {}
+    fake_cli = types.ModuleType("hermes_cli")
+    fake_cli.__path__ = []
+    fake_cli.config = fake_config
+    fake_constants = types.ModuleType("hermes_constants")
+    fake_constants.get_hermes_home = lambda: "/tmp/hermes"
+    fake_agent = types.ModuleType("agent")
+    fake_agent.__path__ = []
+    fake_secret = types.ModuleType("agent.secret_scope")
+    fake_secret.get_secret = lambda name: stored.get(name)
+    fake_secret.refresh_installed_secret_scope = lambda home: True
+    fake_agent.secret_scope = fake_secret
+    for name, mod in {
+        "hermes_cli": fake_cli,
+        "hermes_cli.config": fake_config,
+        "hermes_constants": fake_constants,
+        "agent": fake_agent,
+        "agent.secret_scope": fake_secret,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+
+def test_settings_state_lists_preferences_and_secret_presence(monkeypatch):
+    module = _load_api_module()
+    stored = {"VENICE_API_KEY": "venice-secret-value"}
+    _fake_hermes_modules(monkeypatch, stored)
+    monkeypatch.setattr(
+        module,
+        "_settings",
+        lambda: ({}, {"refresh_seconds": 120, "venice_rollover_day": 15, "hidden_providers": ["nous"]}),
+    )
+    state = module.settings_state()
+    assert state["ok"] is True
+    assert state["settings"] == {
+        "refresh_seconds": 120,
+        "venice_rollover_day": 15,
+        "opendesign_rollover_day": 0,
+        "hidden_providers": ["nous"],
+    }
+    by_key = {field["key"]: field for field in state["secrets"]}
+    assert by_key["venice_api_key"]["has_value"] is True
+    assert by_key["opendesign_cookie"]["has_value"] is False
+    assert "venice-secret-value" not in json.dumps(state)
+
+
+def test_set_secrets_writes_and_clears_without_echoing_values(monkeypatch):
+    module = _load_api_module()
+    stored = {"VENICE_API_KEY": "old"}
+    _fake_hermes_modules(monkeypatch, stored)
+    monkeypatch.setattr(module, "_snapshot", lambda **kwargs: {"providers": []})
+
+    result = module.set_secrets({"set": {"opendesign_control_key": "  vela_ctrl_abc  "}, "clear": ["venice_api_key"]})
+    assert result["ok"] is True
+    assert stored == {"QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY": "vela_ctrl_abc"}
+    assert "vela_ctrl_abc" not in json.dumps(result)
+    by_key = {field["key"]: field for field in result["secrets"]}
+    assert by_key["opendesign_control_key"]["has_value"] is True
+    assert by_key["venice_api_key"]["has_value"] is False
+
+    # unknown keys and blank values are ignored
+    module.set_secrets({"set": {"not_a_field": "x", "opencode_zen_api_key": "   "}})
+    assert stored == {"QUOTA_SIDEBAR_OPENDESIGN_CONTROL_KEY": "vela_ctrl_abc"}
