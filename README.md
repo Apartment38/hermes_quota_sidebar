@@ -42,12 +42,15 @@ its credential is missing, its card says what to set instead of guessing.
 
 ### Status bar chip
 
-The status bar carries a small chip for the **provider of the focused chat**
-(read from the gateway's `model.options` for that session): `Codex Weekly 75%`,
-`Venice $8.93`, `OpenDesign Weekly 97%`. It shows the tightest window when the
-provider has windows, otherwise its first balance. Clicking the chip reveals
-the Quota pane in the right sidebar. A provider the plugin does not monitor
-(such as a local model) shows no chip.
+The status bar carries a small chip that cycles through the monitored providers
+every `chip_cycle_seconds` (default `10`): `Codex Weekly 75%`, `Venice $8.93`,
+`OpenDesign Weekly 97%`. It shows the tightest window when the provider has
+windows, otherwise its first balance. Clicking the chip reveals the Quota pane
+in the right sidebar. Set **Status bar cycle (s)** in the plugin settings to
+change the interval; set it to `0` to pin the chip to the provider of the
+focused chat (read from the gateway's `model.options` for that session) instead.
+A provider the plugin does not monitor (such as a local model) shows no chip
+when pinned; when cycling it simply is not part of the rotation.
 
 ## Getting credentials
 
@@ -91,19 +94,24 @@ Review). If it is not visible: ⌘K → **Reload desktop plugins**, or
 
 ## Settings (Settings → Plugins → Hermes Quota Sidebar)
 
-The plugin's settings page has three sections:
+The plugin's settings page has four sections:
 
-- **Provider order** — the providers the plugin detected (hidden ones included,
-  marked `hidden`) are listed; reorder them by dragging a row or by selecting
-  one and pressing **Move up** / **Move down**. The order is saved to
-  `order.json` in the plugin's data dir and applies to the Quota pane, the
-  status bar chip and the `quota_sidebar` tool.
-- **Preferences** — refresh interval, the Venice and OpenDesign monthly
-  rollover days, and which providers to hide (checkboxes).
-- **Credentials** — every key/cookie the plugin can use, each showing `set` /
-  `not set`, with a paste field, **Clear**, and one **Save credentials**
-  button. Values are written to Hermes' `.env` through its secret scope and are
-  never shown again.
+- **Providers** — the detected providers are listed with drag handles and
+  up/down buttons for reordering, plus a **Show** checkbox per row to include
+  or hide it from the Quota pane and status bar. Order and visibility save
+  automatically; the order is saved to `order.json` in the plugin's data dir
+  and applies to the Quota pane, the status bar chip and the `quota_sidebar`
+  tool.
+- **Refresh & status bar** — refresh interval and status bar cycle interval
+  (seconds per provider, `0` = focused chat provider only). Values validate on
+  blur or Enter and save automatically.
+- **Monthly renewals** — the Venice and OpenDesign rollover days (1–31, UTC;
+  `0` = off), saved automatically like the other settings.
+- **Credentials** — grouped by provider (OpenDesign, OpenCode, Venice AI).
+  Each credential shows `Set` / `Not set`, with **Add**/**Replace** to expand a
+  paste field (explicit **Save** / **Cancel**) and **Clear** with an inline
+  confirmation. Long instructions live behind **Where to find it**. Values are
+  written to Hermes' `.env` through its secret scope and are never shown again.
 
 Preferences are stored in `settings.json` in the plugin's data dir (values
 still in `plugins.entries.quota-sidebar.settings` of `config.yaml` are read as
@@ -119,6 +127,7 @@ page — no extra "Agent settings" sub-page.
 | `opencode_go_api_key` | secret (`OPENCODE_GO_API_KEY`) | Reuses Hermes' existing OpenCode Go key |
 | `opencode_zen_api_key` | secret (`OPENCODE_ZEN_API_KEY`) | Presence shows the OpenCode Zen card |
 | `refresh_seconds` | int, default `300` (60–3600) | Background refresh interval |
+| `chip_cycle_seconds` | int, default `10` (0–3600) | Seconds the status bar chip shows each provider; `0` pins it to the focused chat provider |
 | `venice_rollover_day` | int, default `0` (off) | Day of the month (1–31, UTC) the Venice subscription credits renew |
 | `opendesign_rollover_day` | int, default `0` (off) | Day of the month (1–31, UTC) the OpenDesign credit balance renews |
 | `hidden_providers` | list, default `[]` | Provider ids to leave out (`venice`, `nous`, …) |

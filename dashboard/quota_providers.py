@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 REFRESH_INTERVAL_S = 300
 MIN_REFRESH_INTERVAL_S = 60
@@ -1319,6 +1319,7 @@ def save_order(order) -> list[str]:
 SETTINGS_FILENAME = "settings.json"
 SETTINGS_LIMITS = {
     "refresh_seconds": (60, 3600, 300),
+    "chip_cycle_seconds": (0, 3600, 10),
     "venice_rollover_day": (0, 31, 0),
     "opendesign_rollover_day": (0, 31, 0),
 }

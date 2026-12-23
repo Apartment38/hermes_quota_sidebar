@@ -143,6 +143,10 @@ def test_plugin_api_helpers():
     assert module._interval({}) == 300
     assert module._interval({"refresh_seconds": 5}) == 60
     assert module._interval({"refresh_seconds": 99999}) == 3600
+    assert module._chip_cycle({}) == 10
+    assert module._chip_cycle({"chip_cycle_seconds": 0}) == 0
+    assert module._chip_cycle({"chip_cycle_seconds": -5}) == 0
+    assert module._chip_cycle({"chip_cycle_seconds": 99999}) == 3600
     assert module._hidden({"hidden_providers": ["Venice", " nous "]}) == {"venice", "nous"}
     assert module._hidden({"hidden_providers": "venice"}) == set()
 
@@ -422,6 +426,7 @@ def test_settings_state_lists_preferences_and_secret_presence(monkeypatch):
     assert state["ok"] is True
     assert state["settings"] == {
         "refresh_seconds": 120,
+        "chip_cycle_seconds": 10,
         "venice_rollover_day": 15,
         "opendesign_rollover_day": 0,
         "hidden_providers": ["nous"],
@@ -453,9 +458,10 @@ def test_set_secrets_writes_and_clears_without_echoing_values(monkeypatch):
 def test_save_settings_roundtrip_and_clamping(tmp_path, monkeypatch):
     monkeypatch.setattr(up, "settings_path", lambda: tmp_path / "settings.json")
     assert up.read_saved_settings() == {}
-    saved = up.save_settings({"refresh_seconds": 5, "venice_rollover_day": 99, "opendesign_rollover_day": "12", "hidden_providers": ["Nous", "nous", "../x"], "bogus": 1})
+    saved = up.save_settings({"refresh_seconds": 5, "chip_cycle_seconds": -3, "venice_rollover_day": 99, "opendesign_rollover_day": "12", "hidden_providers": ["Nous", "nous", "../x"], "bogus": 1})
     assert saved == {
         "refresh_seconds": 60,
+        "chip_cycle_seconds": 0,
         "venice_rollover_day": 31,
         "opendesign_rollover_day": 12,
         "hidden_providers": ["nous"],
@@ -474,10 +480,11 @@ def test_settings_endpoints_save_and_return_preferences(monkeypatch, tmp_path):
     stored = {}
     _fake_hermes_modules(monkeypatch, stored)
 
-    result = module.set_settings({"values": {"refresh_seconds": 120, "venice_rollover_day": 15, "hidden_providers": ["nous"]}})
+    result = module.set_settings({"values": {"refresh_seconds": 120, "chip_cycle_seconds": 25, "venice_rollover_day": 15, "hidden_providers": ["nous"]}})
     assert result["ok"] is True
     assert result["settings"] == {
         "refresh_seconds": 120,
+        "chip_cycle_seconds": 25,
         "venice_rollover_day": 15,
         "opendesign_rollover_day": 0,
         "hidden_providers": ["nous"],

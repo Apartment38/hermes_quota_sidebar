@@ -78,6 +78,15 @@ def _interval(settings: dict) -> int:
     return max(60, min(3600, number))
 
 
+def _chip_cycle(settings: dict) -> int:
+    value = settings.get("chip_cycle_seconds")
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 10
+    return max(0, min(3600, number))
+
+
 def _hidden(settings: dict) -> set[str]:
     value = settings.get("hidden_providers")
     if not isinstance(value, list):
@@ -387,6 +396,7 @@ def _settings_payload() -> dict[str, Any]:
     _, settings = _settings()
     return {
         "refresh_seconds": _interval(settings),
+        "chip_cycle_seconds": _chip_cycle(settings),
         "venice_rollover_day": _rollover_day(settings.get("venice_rollover_day")),
         "opendesign_rollover_day": _rollover_day(settings.get("opendesign_rollover_day")),
         "hidden_providers": sorted(_hidden(settings)),
