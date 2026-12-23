@@ -51,6 +51,8 @@ change the interval; set it to `0` to pin the chip to the provider of the
 focused chat (read from the gateway's `model.options` for that session) instead.
 A provider the plugin does not monitor (such as a local model) shows no chip
 when pinned; when cycling it simply is not part of the rotation.
+Closing the Quota pane keeps the plugin enabled and the status bar chip in
+place; clicking the chip opens the pane again.
 
 ## Getting credentials
 

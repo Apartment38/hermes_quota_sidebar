@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 PLUGIN_ID = "quota-sidebar"
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 
 REFRESH_INTERVAL_S = 300
 MIN_REFRESH_INTERVAL_S = 60

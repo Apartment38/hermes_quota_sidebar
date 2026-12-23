@@ -2,7 +2,7 @@
 manifest_version: 2
 api_version: 1
 name: quota-sidebar
-version: "0.8.0"
+version: "0.8.1"
 description: >-
   Shows remaining AI subscription quota, API credits, reset times and banked
   manual resets for the providers configured in Hermes, as a right-hand sidebar

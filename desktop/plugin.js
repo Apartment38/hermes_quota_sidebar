@@ -31,7 +31,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'quota-sidebar'
-const VERSION = '0.8.0'
+const VERSION = '0.8.1'
 const QUERY_KEY = [ID, 'usage']
 const TICK_MS = 30000
 const POLL_MS = 60000
@@ -40,6 +40,11 @@ const CHIP_CYCLE_DEFAULT = 10
 const COLLAPSED_KEY = 'collapsed'
 const OPENDESIGN_ID = 'open-design'
 const PANE_ID = `${ID}:usage-pane`
+const WORKSPACE_KEY = `${ID}:usage-pane`
+const WORKSPACE_PANE_ID = `plugin-workspace:${WORKSPACE_KEY}`
+const PANE_CLOSED_KEY = 'paneClosed'
+let quotaWorkspaceCloser = null
+let quotaClosingForDispose = false
 const CHIP_SHORT_NAMES = {
   'openai-codex': 'Codex',
   'google-antigravity': 'Google One',
@@ -798,6 +803,48 @@ function CoinIcon({ size = 12 }) {
   })
 }
 
+function usesWorkspacePane() {
+  try {
+    return typeof host.openWorkspace === 'function' && document.documentElement.dataset.shell === 'portal'
+  } catch (err) {
+    return false
+  }
+}
+
+/** Open or re-front the Quota pane. Closing it must never disable the plugin. */
+function showQuotaPane(ctx) {
+  if (usesWorkspacePane()) {
+    try {
+      ctx.storage.set(PANE_CLOSED_KEY, false)
+    } catch (err) {
+      /* storage is best-effort */
+    }
+    if (quotaWorkspaceCloser) {
+      if (typeof host.revealPane === 'function') host.revealPane(WORKSPACE_PANE_ID)
+      return
+    }
+    quotaWorkspaceCloser = host.openWorkspace(WORKSPACE_KEY, {
+      title: 'Quota',
+      minWidth: '260px',
+      surface: 'tool-panel',
+      render: () => jsx(UsagePane, { ctx }),
+      onClose: () => {
+        quotaWorkspaceCloser = null
+        if (!quotaClosingForDispose) {
+          try {
+            ctx.storage.set(PANE_CLOSED_KEY, true)
+          } catch (err) {
+            /* storage is best-effort */
+          }
+        }
+      }
+    })
+    return
+  }
+  if (typeof host.revealPane === 'function') host.revealPane(PANE_ID)
+  else if (typeof ctx.runAction === 'function') void ctx.runAction('view.toggleRightSidebar')
+}
+
 /** Status-bar chip: cycles through providers' remaining quota, opening the Quota pane on click. */
 function QuotaChip({ ctx }) {
   const sessionId = useValue(host.state.focusedSessionId)
@@ -854,8 +901,7 @@ function QuotaChip({ ctx }) {
       : providerTooltip(provider)
   const open = () => {
     haptic('tap')
-    if (typeof host.revealPane === 'function') host.revealPane(PANE_ID)
-    else if (typeof ctx.runAction === 'function') void ctx.runAction('view.toggleRightSidebar')
+    showQuotaPane(ctx)
   }
 
   return jsx(Tip, {
@@ -1756,13 +1802,43 @@ export default {
       queryClient.invalidateQueries({ queryKey: QUERY_KEY })
       queryClient.invalidateQueries({ queryKey: [ID, 'settings'] })
     })
-    ctx.register({
-      id: 'usage-pane',
-      area: 'panes',
-      title: 'Quota',
-      data: { placement: 'right', width: '320px', minWidth: '260px' },
-      render: () => jsx(UsagePane, { ctx })
-    })
+    if (usesWorkspacePane()) {
+      // A plugin pane's own close disables a single-pane plugin in Desktop. The
+      // workspace door closes cleanly and leaves the chip/settings alive; the
+      // chip re-opens it on demand.
+      if (typeof ctx.onDispose === 'function') {
+        ctx.onDispose(() => {
+          const close = quotaWorkspaceCloser
+          if (!close) return
+          quotaClosingForDispose = true
+          try {
+            close()
+          } finally {
+            quotaClosingForDispose = false
+            quotaWorkspaceCloser = null
+          }
+        })
+      }
+      let closedByUser = false
+      try {
+        closedByUser = ctx.storage.get(PANE_CLOSED_KEY, false) === true
+      } catch (err) {
+        /* storage is best-effort */
+      }
+      if (!closedByUser) {
+        const openPane = () => showQuotaPane(ctx)
+        if (typeof ctx.setTimeout === 'function') ctx.setTimeout(openPane, 0)
+        else openPane()
+      }
+    } else {
+      ctx.register({
+        id: 'usage-pane',
+        area: 'panes',
+        title: 'Quota',
+        data: { placement: 'right', width: '320px', minWidth: '260px' },
+        render: () => jsx(UsagePane, { ctx })
+      })
+    }
     ctx.register({
       id: 'quota-chip',
       area: STATUSBAR_AREAS.right,
